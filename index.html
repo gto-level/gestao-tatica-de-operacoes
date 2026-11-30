@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '28/11 11:10';
+var GTO_BUILD = '30/11 15:30';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -15427,6 +15427,19 @@ async function acpAvaliar(data){
       }
     });
   });
+  // 30/11 — todo mundo da equipe de pedidos tem o seu dia, mesmo sem
+  // distribuição gravada. Sem isto o fechamento não existia para quem
+  // o MAPA do dia não citou, que era a queixa dele.
+  try {
+    (((_fdpEquipe || {}).nomes) || []).forEach(function(nm){ if (nm) pega(nm); });
+  } catch (e) { console.warn('acpAvaliar/equipe:', e); }
+  // e quem a medição mostra produzindo no dia também aparece
+  try {
+    ((_monConv || {}).conv || []).forEach(function(c){
+      if (c.dia === data && (+c.emi || +c.mem)) pega(c.nome);
+    });
+  } catch (e2) {}
+
   // o declarado e as justificativas do dia
   Object.keys(pessoas).forEach(function(k){
     var o = pessoas[k], g = _acpDia.pessoas[k] || { declarado:{}, just:{} };
@@ -15464,6 +15477,10 @@ async function acpAvaliar(data){
     o.motivoDia = g.motivoDia || '';
     o.detalheDia = g.detalheDia || '';
     // o fechamento do dia: onde trabalhou, folga e se já fechou
+    // a produção de pedidos do dia vem da MEDIÇÃO, não da distribuição:
+    // é o número que a régua dos 35 cobra
+    o.emitidosDia = fdpEmitidosDia(o.nome, data);
+    o.memorizadosDia = fdpMemorizadosDia(o.nome, data);
     o.local = g.local || '';
     o.folga = !!g.folga;
     o.fechado = !!g.fechado;
@@ -17365,6 +17382,113 @@ var FDP_META = {
   pedidosPorPessoa: { 'PALLOMA': 18 },   // meio período
   abrir: 5
 };
+
+// ── A EQUIPE DE PEDIDOS E A SEMANA (30/11) ───────────────────────
+// André: "o fechamento do dia equipe de pedidos não está aparecendo
+// para as pessoas da equipe, mesmo com demanda atribuída... eu quero
+// que ele fique no mesmo formato do módulo PATEC, porém com as regras
+// de pedido."
+//
+// A causa era estrutural: a tela só existia quando havia distribuição
+// do MAPA gravada NAQUELE dia com o nome da pessoa. Sem MAPA do dia,
+// ninguém tinha dia para fechar. O do PATEC não depende de
+// distribuição — mostra a produção da própria pessoa — e por isso
+// aparece sempre.
+//
+// Agora a equipe sai da lista de COMPRADORES da Distribuição do MAPA
+// (a mais recente que estiver gravada), e todo mundo dela tem o seu
+// dia, com ou sem distribuição no dia.
+var _fdpEquipe = null;     // { nomes:[], data:'' }
+// o declarado de cada dia da semana: abertura e negociação são contadas
+// no acumulado da semana, então a tela precisa dos cinco dias
+var _acpSemana = {};
+
+async function fdpCarregarSemana(data){
+  var dias = fdpDiasSemana(data);
+  try {
+    var db = getDB(); if (!db) return _acpSemana;
+    var docs = await Promise.all(dias.map(function(d){
+      return db.collection(ACP_COL).doc(d).get();
+    }));
+    docs.forEach(function(doc, i){
+      _acpSemana[dias[i]] = (doc && doc.exists) ? ((doc.data() || {}).pessoas || {}) : {};
+    });
+  } catch (e) { console.warn('fdpCarregarSemana:', e); }
+  return _acpSemana;
+}
+
+async function fdpEquipeCarregar(forcar){
+  if (_fdpEquipe && !forcar) return _fdpEquipe;
+  var out = { nomes:[], data:'' };
+  try {
+    var db = getDB();
+    if (db) {
+      var snap = await db.collection(MD_COL).get();
+      var melhor = null;
+      snap.forEach(function(doc){
+        var d = doc.data() || {};
+        var dt = d.data || doc.id;
+        var nomes = (d.pessoas || []).length ? d.pessoas
+                  : (d.distribuicao || []).map(function(x){ return x.nome; });
+        if (!nomes.length) return;
+        if (!melhor || String(dt) > String(melhor.data)) melhor = { data:String(dt), nomes:nomes };
+      });
+      if (melhor) out = { nomes:melhor.nomes.slice(), data:melhor.data };
+    }
+  } catch (e) { console.warn('fdpEquipeCarregar:', e); }
+  _fdpEquipe = out;
+  return out;
+}
+function fdpNaEquipe(nome){
+  var n = cpNormNome(nome);
+  return ((_fdpEquipe || {}).nomes || []).some(function(x){ return cpNormNome(x) === n; });
+}
+
+// ── a produção da semana: pedidos EMITIDOS, da medição ───────────
+// André: "emitidos sem justificativa (35); se tiver menos que 35
+// gravados tem que justificar, mesmo se tiver um número maior em
+// memorizado."
+function fdpEmitidosDia(nome, dia){
+  var n = cpNormNome(nome), t = 0;
+  ((_monConv || {}).conv || []).forEach(function(c){
+    if (c.dia !== dia) return;
+    if (cpNormNome(c.nome) !== n) return;
+    t += +c.emi || 0;
+  });
+  return t;
+}
+function fdpMemorizadosDia(nome, dia){
+  var n = cpNormNome(nome), t = 0;
+  ((_monConv || {}).conv || []).forEach(function(c){
+    if (c.dia !== dia || cpNormNome(c.nome) !== n) return;
+    t += +c.mem || 0;
+  });
+  return t;
+}
+// até onde a medição enxerga — sem isto, semana vazia parece dia ruim
+function fdpMedicaoAte(){
+  var m = '';
+  ((_monConv || {}).conv || []).forEach(function(c){
+    if (c.dia && c.dia > m) m = c.dia;
+  });
+  return m;
+}
+// os cinco dias úteis da semana da data escolhida
+function fdpDiasSemana(data){
+  var d = new Date(String(data) + 'T12:00:00');
+  if (isNaN(d)) d = new Date();
+  var dow = d.getDay();
+  var seg = new Date(d);
+  seg.setDate(d.getDate() - ((dow + 6) % 7));
+  var out = [];
+  for (var i = 0; i < 5; i++) {
+    var x = new Date(seg);
+    x.setDate(seg.getDate() + i);
+    out.push(x.toISOString().split('T')[0]);
+  }
+  return out;
+}
+
 function fdpMetaPedidos(nome){
   var k = cpNormNome(nome);
   var m = FDP_META.pedidosPorPessoa[k];
@@ -17376,34 +17500,67 @@ function fdpMetaAbrir(p){
   return d ? Math.min(FDP_META.abrir, d) : 0;
 }
 
+// De onde sai o "pedidos emitidos" do dia.
+//
+// A MEDIÇÃO é a fonte oficial, mas ela sobe de tempos em tempos e pode
+// não alcançar hoje. Quando não alcança, uso o que saiu da
+// distribuição do próprio dia — e a tela DIZ de onde veio o número,
+// porque são duas contas diferentes: a medição conta tudo que a pessoa
+// emitiu, a distribuição conta só o que foi distribuído para ela.
+function fdpProducaoDia(p, data){
+  var ate = fdpMedicaoAte();
+  if (ate && String(data) <= String(ate)) {
+    return { n: (p && p.emitidosDia) || 0, fonte:'medição',
+             mem: (p && p.memorizadosDia) || 0 };
+  }
+  return { n: (p && p.emissao) ? p.emissao.emitidos : 0,
+           fonte:'distribuição de hoje',
+           mem: (p && p.emissao) ? p.emissao.memorizados : 0,
+           semMedicao:true };
+}
+
 // O que o dia cobra e o que a pessoa entregou — uma linha por cobrança.
 // A tela, a trava do fechamento e o texto da justificativa leem todos
 // daqui: três leituras do mesmo fato não podem divergir.
-function fdpRegua(p){
+//
+// 30/11 — mudou o que BARRA o dia. André: "emitidos sem justificativa
+// (35); se tiver menos que 35 gravados tem que justificar, mesmo se
+// tiver um número maior em memorizado. Abertura de PATEC e negociação
+// precisa ser informado a quantidade, uma vez que a produção é
+// contabilizada durante a semana — a pessoa pode fazer tudo em um
+// único dia, como pode fazer durante a semana."
+//
+// Então: a justificativa do dia é disparada SÓ pelos pedidos emitidos.
+// Abertura e negociação continuam sendo informadas (obrigatório quando
+// houve distribuição), mas são avaliadas no acumulado da SEMANA — um
+// dia sem abertura deixou de ser falta.
+function fdpRegua(p, data){
   if (!p) return { itens:[], bateu:true, falhas:[] };
   var metaPed = fdpMetaPedidos(p.nome);
+  var prod = fdpProducaoDia(p, data || acpDataSel());
   var metaAbr = fdpMetaAbrir(p);
   var decl = (p.abrir && p.abrir.declarou) ? (+p.abrir.declarado || 0) : null;
   var itens = [
-    { k:'pedidos', rot:'Pedidos emitidos', meta:metaPed, feito:p.emissao.emitidos,
-      bateu: p.emissao.emitidos >= metaPed,
-      nota: metaPed !== FDP_META.pedidos
-              ? ('meta de ' + cpNum(metaPed) + ' — meio período')
-              : 'item memorizado não conta aqui' }
+    { k:'pedidos', rot:'Pedidos emitidos', meta:metaPed, feito:prod.n,
+      bateu: prod.n >= metaPed, cobra:true, fonte:prod.fonte,
+      nota: (metaPed !== FDP_META.pedidos
+              ? ('meta de ' + cpNum(metaPed) + ' — meio período · ')
+              : '')
+            + 'memorizado não conta aqui' + (prod.mem ? ' (' + cpNum(prod.mem) + ' hoje)' : '')
+            + ' · fonte: ' + prod.fonte }
   ];
-  if (metaAbr) itens.push({ k:'abrir', rot:'Abertura de PATEC', meta:metaAbr,
-    feito: decl === null ? 0 : decl, bateu: decl !== null && decl >= metaAbr,
-    nota: decl === null ? 'informe quantos você abriu'
-                        : 'não entra na meta dos pedidos' });
+  if (metaAbr || decl !== null) itens.push({ k:'abrir', rot:'Abertura de PATEC',
+    meta:metaAbr, feito: decl === null ? 0 : decl, bateu:true, cobra:false,
+    nota: decl === null ? 'informe quantos você abriu — a conta é da semana'
+                        : 'contabilizada na semana, não no dia' });
   if (p.neg.meta) itens.push({ k:'neg', rot:'Negociação', meta:p.neg.meta,
     feito: (p.declaradoNeg === null || p.declaradoNeg === undefined)
              ? p.neg.feito : Math.max(p.neg.feito, p.declaradoNeg),
-    bateu: ((p.declaradoNeg === null || p.declaradoNeg === undefined)
-              ? p.neg.feito : Math.max(p.neg.feito, p.declaradoNeg)) >= p.neg.meta,
-    nota:'tudo que foi distribuído' });
-  var falhas = itens.filter(function(x){ return !x.bateu; });
+    bateu:true, cobra:false,
+    nota:'o que foi distribuído hoje · contabilizada na semana' });
+  var falhas = itens.filter(function(x){ return x.cobra && !x.bateu; });
   return { itens:itens, bateu: !falhas.length, falhas:falhas,
-           metaPedidos:metaPed, metaAbrir:metaAbr };
+           metaPedidos:metaPed, metaAbrir:metaAbr, producao:prod };
 }
 
 // ── O COMENTÁRIO DO ITEM VEM DO CARD ─────────────────────────────
@@ -17549,12 +17706,127 @@ async function fdpAbrir(){
   if (el && !el.value) el.value = cpHojeISO();
   var box = document.getElementById('fdp-corpo');
   if (box) box.innerHTML = '<div style="font-size:12px;color:var(--tx2)">⏳ Montando o seu dia...</div>';
+  // a equipe e a medição: sem as duas a tela não tem nem gente nem
+  // produção, e era por isso que ela não aparecia para ninguém
+  try { await fdpEquipeCarregar(); } catch (e) {}
+  try {
+    if (!((_monConv || {}).conv || []).length && typeof monCarregarConversao === 'function')
+      await monCarregarConversao();
+  } catch (e2) {}
+  try { await fdpCarregarSemana((el && el.value) ? el.value : cpHojeISO()); } catch (e3) {}
   // a aba de Acompanhamento e esta leem a mesma coisa; quem carrega é
   // a mesma função, para não existirem duas versões do mesmo número
   var d = document.getElementById('acp-data');
   if (d) d.value = (el && el.value) ? el.value : cpHojeISO();
   try { await acpAbrir(); } catch (e) {}
   await fdpRender();
+}
+
+// ── MINHA SEMANA, no formato do PATEC ────────────────────────────
+// Cinco dias úteis, o emitido de cada um contra a meta daquele dia, e
+// o acumulado da semana. Abertura e negociação entram como acumulado
+// da semana, que é como ele conta: "a pessoa pode fazer tudo em um
+// único dia, como pode fazer durante a semana".
+function fdpHtmlSemana(p, data){
+  var dias = fdpDiasSemana(data);
+  var meta = fdpMetaPedidos(p.nome);
+  var ate = fdpMedicaoAte();
+  var hoje = cpHojeISO();
+  var fmtD = function(d){ var x = d.split('-'); return x[2] + '/' + x[1]; };
+  var nomeD = function(d){
+    return ['Dom','Seg','Ter','Qua','Qui','Sex','Sáb'][new Date(d + 'T12:00:00').getDay()];
+  };
+  var tot = 0, cobrados = 0;
+  var cel = dias.map(function(d){
+    var n = fdpEmitidosDia(p.nome, d);
+    var conta = !!(ate && d <= ate);
+    if (conta) { tot += n; cobrados++; }
+    var est = (d === data) ? 'border:2px solid var(--azm);' : 'border:1.5px solid var(--brd);';
+    if (!conta) est += 'color:var(--tx2);background:var(--cin)';
+    else if (n >= meta) est += 'background:rgba(76,175,80,.15);color:var(--vd);font-weight:700';
+    else if (n >= meta * 0.7) est += 'background:rgba(255,193,7,.15);color:var(--am);font-weight:700';
+    else if (n > 0) est += 'background:rgba(217,64,64,.1);color:var(--vm);font-weight:700';
+    else est += 'color:var(--tx2)';
+    return '<div style="text-align:center;border-radius:9px;padding:.55rem .25rem;' + est + '">'
+      + '<div style="font-size:9px;font-weight:700;letter-spacing:.4px;color:inherit;opacity:.8">'
+      +   nomeD(d).toUpperCase() + '</div>'
+      + '<div style="font-size:21px;font-weight:800;line-height:1.2;color:inherit">'
+      +   (conta ? cpNum(n) : '—') + '</div>'
+      + '<div style="font-size:9px;color:inherit;opacity:.75">' + fmtD(d)
+      +   (d === hoje ? ' · HOJE' : '') + '</div></div>';
+  }).join('');
+  var metaSem = meta * (cobrados || 1);
+  var pct = metaSem ? Math.round(tot * 100 / metaSem) : 0;
+
+  // abertura e negociação: acumulado da semana, que é como ele conta
+  var abrSem = 0, negSem = 0, diasDecl = 0;
+  dias.forEach(function(d){
+    var g = ((_acpSemana || {})[d] || {})[cpNormNome(p.nome)];
+    if (!g) return;
+    var a = 0;
+    ACP_ABRIR.forEach(function(f){ a += Math.max(0, Math.round(+(g.declarado || {})[f] || 0)); });
+    abrSem += a;
+    negSem += Math.max(0, Math.round(+g.declaradoNeg || 0));
+    if (a || g.declaradoNeg) diasDecl++;
+  });
+
+  return '<div class="cd" style="margin-bottom:1rem;border-top:3px solid var(--azm)">'
+    + '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:.75rem">'
+    +   '<div class="cd-t" style="margin:0">📅 Minha Semana</div>'
+    +   '<span style="font-size:11px;color:var(--tx2)">' + fmtD(dias[0]) + ' a ' + fmtD(dias[4])
+    +   '</span></div>'
+    + '<div style="display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin-bottom:.9rem">'
+    +   cel + '</div>'
+    + '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;background:var(--cin);'
+    +   'border-radius:9px;padding:.6rem .9rem">'
+    +   '<div style="text-align:center;min-width:72px">'
+    +     '<div style="font-size:22px;font-weight:800;color:' + (pct >= 100 ? 'var(--vd)' : 'var(--vm)')
+    +       '">' + cpNum(tot) + '</div>'
+    +     '<div style="font-size:9.5px;color:var(--tx2)">emitidos na semana</div></div>'
+    +   '<div style="flex:1;min-width:180px">'
+    +     '<div style="font-size:11.5px;font-weight:700;color:var(--tx)">Meta semanal</div>'
+    +     '<div style="font-size:11px;color:var(--tx2)">' + cpNum(tot) + ' de ' + cpNum(metaSem)
+    +       ' · ' + cpNum(meta) + '/dia × ' + cpNum(cobrados || 0) + ' dia(s) com medição</div>'
+    +     '<div style="height:7px;background:var(--brd);border-radius:4px;margin-top:5px;overflow:hidden">'
+    +       '<div style="height:100%;width:' + Math.min(100, pct) + '%;background:'
+    +       (pct >= 100 ? 'var(--vd)' : 'var(--am)') + '"></div></div></div>'
+    +   '<div style="font-size:18px;font-weight:800;color:' + (pct >= 100 ? 'var(--vd)' : 'var(--vm)')
+    +     '">' + pct + '%</div>'
+    + '</div>'
+    + '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:9px;margin-top:.7rem">'
+    +   '<div style="border:1.5px solid var(--brd);border-radius:9px;padding:.6rem;text-align:center">'
+    +     '<div style="font-size:9.5px;font-weight:700;color:var(--tx2)">ABERTURA DE PATEC · SEMANA</div>'
+    +     '<div style="font-size:20px;font-weight:800;color:var(--az)">' + cpNum(abrSem) + '</div>'
+    +     '<div style="font-size:9.5px;color:var(--tx2)">informado por você</div></div>'
+    +   '<div style="border:1.5px solid var(--brd);border-radius:9px;padding:.6rem;text-align:center">'
+    +     '<div style="font-size:9.5px;font-weight:700;color:var(--tx2)">NEGOCIAÇÃO · SEMANA</div>'
+    +     '<div style="font-size:20px;font-weight:800;color:var(--az)">' + cpNum(negSem) + '</div>'
+    +     '<div style="font-size:9.5px;color:var(--tx2)">informado em ' + cpNum(diasDecl)
+    +       ' dia(s)</div></div>'
+    + '</div>'
+    + '<div style="font-size:10.5px;color:var(--tx2);margin-top:.6rem">'
+    +   (ate ? 'Os pedidos emitidos vêm da <strong>medição</strong>, que hoje vai até '
+            + cpDataBR(ate) + '. Dia sem medição aparece com traço e não entra na conta da semana.'
+          : '⚠ Nenhuma medição carregada — suba a medição em Controle de Pedidos para a semana '
+            + 'mostrar os pedidos emitidos.')
+    + '</div></div>';
+}
+
+function fdpHtmlRegraDeRegistro(){
+  return '<div class="cd" style="border:1.5px solid var(--azm);background:var(--azc);margin-bottom:1rem">'
+    + '<div style="display:flex;align-items:flex-start;gap:10px">'
+    +   '<div style="font-size:22px;line-height:1">📌</div><div>'
+    +   '<div style="font-size:12px;font-weight:700;color:var(--azm);margin-bottom:6px">'
+    +     'Regra de fechamento — Pedidos</div>'
+    +   '<div style="font-size:11px;color:var(--tx2);line-height:1.7">'
+    +     '① <strong>Pedidos emitidos</strong> é a meta do dia. Abaixo dela, o dia pede motivo e '
+    +       'explicação — memorizado não substitui emitido, por maior que seja.<br>'
+    +     '② <strong>Abertura de PATEC</strong> e <strong>negociação</strong> você informa a '
+    +       'quantidade; elas são contadas na <strong>semana</strong>, então dá para fazer tudo '
+    +       'num dia ou espalhar.<br>'
+    +     '③ Ao final do dia, clique em <strong>Finalizar meu dia</strong>. Depois disso o seu '
+    +       'fechamento entra no consolidado da aba Acompanhamento.'
+    +   '</div></div></div></div>';
 }
 
 async function fdpRender(){
@@ -17567,15 +17839,32 @@ async function fdpRender(){
   var g = acpDe(eu);
   var h = '<div id="fdp-aviso"></div>';
 
-  if (!r.temDist) {
-    box.innerHTML = '<div class="al al-a" style="font-size:12px">Não há distribuição guardada '
-      + 'em ' + cpDataBR(data) + '. Sem distribuição não há dia para fechar.</div>';
+  // 30/11 — a tela deixou de depender da distribuição do dia. Quem está
+  // na equipe de pedidos tem o seu dia sempre; a distribuição, quando
+  // existe, entra como mais um bloco.
+  if (!p) {
+    if (!fdpNaEquipe(eu)) {
+      box.innerHTML = '<div class="al al-b" style="font-size:12px">'
+        + '<strong>' + cpEsc(eu) + '</strong> não está na lista de compradores da '
+        + 'Distribuição do MAPA'
+        + (((_fdpEquipe || {}).data) ? ' (a mais recente é de '
+            + cpDataBR(_fdpEquipe.data) + ')' : '')
+        + ', por isso não há dia para fechar. Peça ao gestor para incluir o nome em '
+        + '<strong>Controle de Pedidos › Distribuição do MAPA</strong>.</div>';
+      return;
+    }
+    box.innerHTML = '<div class="al al-a" style="font-size:12px">Não consegui montar o seu '
+      + 'dia. Clique em Atualizar.</div>';
     return;
   }
-  if (!p) {
-    box.innerHTML = '<div class="al al-b" style="font-size:12px">Nada foi distribuído para '
-      + '<strong>' + cpEsc(eu) + '</strong> em ' + cpDataBR(data) + '. Nada a fechar.</div>';
-    return;
+
+  h += fdpHtmlSemana(p, data);
+  h += fdpHtmlRegraDeRegistro();
+  if (!r.temDist) {
+    h += '<div class="al al-b" style="font-size:11.5px;margin-bottom:1rem">ℹ Não há '
+      + 'distribuição do MAPA guardada em ' + cpDataBR(data) + '. O seu dia continua aberto '
+      + 'para fechar — o que depende da distribuição (abertura de PATEC e negociação) fica '
+      + 'sem cobrança hoje.</div>';
   }
 
   // ── composição do que foi distribuído, com o que já foi feito ──
