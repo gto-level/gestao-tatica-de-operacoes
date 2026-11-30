@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '30/11 18:00';
+var GTO_BUILD = '30/11 19:15';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -60419,19 +60419,6 @@ function ctcAbrir(){
         <div style="font-size:11px;font-weight:600;color:var(--tx2);margin-bottom:4px"><span id="acao-dev-rotulo">Motivo da devolução</span> <span style="color:var(--vm)">*</span></div>
         <select id="acao-dev-motivo" style="width:100%;font-size:13px;padding:7px 10px;border:1.5px solid var(--brd);border-radius:8px;background:#fff">
           <option value="">— selecione —</option>
-          <option>Falta de retorno CSPN</option>
-          <option>Solicitação de cancelamento requisitante</option>
-          <option>Acima do DPV</option>
-          <option>Reprovado 100%</option>
-          <option>PATEC cancelado</option>
-          <option>Falta de retorno fornecedor</option>
-          <option>Falta de retorno cadastro (Thiago)</option>
-          <option>Falta de retorno parecerista</option>
-          <option>Preço excessivo</option>
-          <option>Proposta vencida</option>
-          <option>Q18</option>
-          <option>Faturamento mínimo</option>
-          <option>Pendência de certidões</option>
         </select>
       </div>
     </div>
@@ -60636,19 +60623,6 @@ function ctcAbrir(){
           <div style="font-size:11px;font-weight:600;margin-bottom:4px">Motivo da devolução <span style="color:var(--vm)">*</span></div>
           <select id="desfecho-motivo" style="width:100%;font-size:13px;padding:7px 10px;border:1.5px solid var(--brd);border-radius:8px">
             <option value="">— selecione —</option>
-            <option>Falta de retorno CSPN</option>
-            <option>Solicitação de cancelamento requisitante</option>
-            <option>Acima do DPV</option>
-            <option>Reprovado 100%</option>
-            <option>PATEC cancelado</option>
-            <option>Falta de retorno fornecedor</option>
-            <option>Falta de retorno cadastro (Thiago)</option>
-            <option>Falta de retorno parecerista</option>
-            <option>Preço excessivo</option>
-            <option>Proposta vencida</option>
-            <option>Q18</option>
-            <option>Faturamento mínimo</option>
-            <option>Pendência de certidões</option>
           </select>
         </div>
       </div>
@@ -67343,6 +67317,55 @@ function acaoSelecionarTratamento(btn, tratamento){
 // que chamam as mesmas filas por nomes diferentes ("FORNECEDOR" lá,
 // "PARADA FORNECEDOR" aqui).
 // ══════════════════════════════════════════════════════════════════
+// ── OS MOTIVOS DA DEVOLUÇÃO E DA REPUBLICAÇÃO ───────────────────
+// A lista é a mesma nos dois fluxos e vivia escrita à mão em DOIS
+// selects do HTML — o do modal de ação e o do desfecho. Duas cópias da
+// mesma lista divergem no primeiro motivo novo, e foi o que quase
+// aconteceu agora.
+//
+// 30/11 — André: "no tipo de conclusão vou precisar add mais um motivo
+// em devolução e republicação: motivo — reprovado na família". É o
+// desfecho de quem cai na condição nova do Analista Automático.
+var MOTIVOS_DEVOLUCAO = [
+  'Falta de retorno CSPN',
+  'Solicitação de cancelamento requisitante',
+  'Acima do DPV',
+  'Reprovado 100%',
+  'PATEC cancelado',
+  'Falta de retorno fornecedor',
+  'Falta de retorno cadastro (Thiago)',
+  'Falta de retorno parecerista',
+  'Preço excessivo',
+  'Proposta vencida',
+  'Q18',
+  'Faturamento mínimo',
+  'Pendência de certidões',
+  'Reprovado na família'
+];
+var MOTIVOS_DEV_SELECTS = ['acao-dev-motivo', 'desfecho-motivo'];
+
+// Enche os dois selects a partir da lista. Guarda o que estava
+// escolhido: um motivo gravado antes que saísse da lista continua
+// aparecendo, em vez de virar "— selecione —" sem ninguém notar.
+function motDevMontar(){
+  MOTIVOS_DEV_SELECTS.forEach(function(id){
+    var el = document.getElementById(id);
+    if (!el) return;
+    var antes = el.value || '';
+    var h = '<option value="">— selecione —</option>';
+    MOTIVOS_DEVOLUCAO.forEach(function(m){
+      h += '<option>' + m + '</option>';
+    });
+    if (antes && MOTIVOS_DEVOLUCAO.indexOf(antes) === -1) {
+      h += '<option value="' + antes.replace(/"/g, '&quot;') + '">' + antes
+         + ' (fora da lista)</option>';
+    }
+    el.innerHTML = h;
+    el.value = antes;
+  });
+}
+try { document.addEventListener('DOMContentLoaded', motDevMontar); } catch (e) {}
+
 var MOTIVOS_FILA = {
   fornecedor: { rotulo:'O que foi pedido ao fornecedor', emoji:'🏭',
                 itens:['Solicitar Prorrogação','Solicitar Documentação','Solicitar Desconto',
