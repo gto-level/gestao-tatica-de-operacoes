@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '30/11 22:30';
+var GTO_BUILD = '30/11 23:20';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -8791,7 +8791,10 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--azm);box
 
         <!-- ABA TIRAR DO FLUXO -->
         <div id="pc-tab-fluxo" style="display:none">
-          <div style="font-size:12px;font-weight:600;color:var(--vm);margin-bottom:.5rem" id="pc-count-fluxo"></div>
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:.5rem">
+            <div style="font-size:12px;font-weight:600;color:var(--vm)" id="pc-count-fluxo"></div>
+            <div id="pc-aviso-fluxo"></div>
+          </div>
           <div class="tw" style="max-height:500px">
             <table>
               <thead><tr>
@@ -40987,10 +40990,14 @@ function pcGetFluxo(){
 
   const liberados = rows.filter(r => String(r[idxFluxo]||'').trim().toUpperCase().includes('LIBERAR'));
   const vistos = new Set();
+  // 30/11 — o ajuste de status feito à mão tira o item daqui na hora,
+  // sem esperar a próxima montagem da base
+  const _aj = aacFluxoPorAjuste();
   return liberados.filter(r => {
     const chave = [r[iRC],r[iSEQ],r[iOP],r[iIOP]].map(v=>String(v||'').trim()).join('|');
     if(vistos.has(chave)) return false;
     vistos.add(chave);
+    if(_aj.fora[chave]) return false;
     return true;
   }).map(r => ({
     analista:  String(r[iAnalista]||'').trim(),
@@ -41147,10 +41154,16 @@ function pcRenderFluxo(){
   const liberados = rows.filter(r => String(r[idxFluxo]||'').trim().toUpperCase().includes('LIBERAR'));
   const vistos = new Set();
   let unicos = [];
+  // 30/11 — a mesma conferência do card: item cujo ajuste de status
+  // devolveu algum fornecedor ao fluxo sai da aba também
+  const _aj = aacFluxoPorAjuste();
   liberados.forEach(r => {
     const chave = [r[iRC],r[iSEQ],r[iOP],r[iIOP]].map(v=>String(v||'').trim()).join('|');
-    if(!vistos.has(chave)){ vistos.add(chave); unicos.push(r); }
+    if(!vistos.has(chave) && !_aj.fora[chave]){ vistos.add(chave); unicos.push(r); }
   });
+  const _avFluxo = document.getElementById('pc-aviso-fluxo');
+  if(_avFluxo) _avFluxo.innerHTML = aacFluxoAviso(_aj);
+  if(!_aacFluxoPronto) aacGarantirAjusteFluxo().then(function(){ pcRenderFluxo(); });
 
   unicos = unicos.filter(function(r){
     var fila=String(r[iFila]||'').trim();
@@ -42531,6 +42544,11 @@ var _GOV_PAINEL_PINTANDO = false;
 function govPainelDetalhe(qual){
   _govPainelDet = (_govPainelDet === qual) ? '' : qual;
   govPainelRender();
+  // 30/11 — o Tirar do Fluxo precisa dos ajustes de status e do Analista
+  // Completo para conferir quem já saiu. Busca uma vez, e redesenha.
+  if (_govPainelDet === 'fluxo' && !_aacFluxoPronto) {
+    aacGarantirAjusteFluxo().then(function(){ govPainelRender(); });
+  }
 }
 
 // As listas que abrem embaixo dos cards. Tudo na mesma página: o card
@@ -42673,8 +42691,11 @@ function _govDetDefs(){
     },
     fluxo: {
       t:'🗑 Tirar do Fluxo', aba:'fluxo',
-      sub:'Itens marcados como LIBERAR na coluna Tirar do Fluxo do backlog. Cada item aparece uma vez.',
+      sub:'Itens marcados como LIBERAR na coluna Tirar do Fluxo do backlog. Cada item aparece uma vez. '
+        + 'O que foi ajustado no Ajuste de status do Analista Completo sai daqui na hora, sem esperar a '
+        + 'próxima montagem da base.',
       extraCols:[{ t:'Concluído em', k:'concluidoEm', st:'color:var(--az);font-weight:600' }],
+      extraCab: function(){ return aacFluxoAviso(aacFluxoPorAjuste()); },
       lista:function(){
         var idx = _govRadarIdx();
         return _govPcLista('fluxo', true).map(function(x){
@@ -43953,6 +43974,12 @@ function govPainelRender(){
   if (_GOV_PAINEL_PINTANDO) return;     // já estamos desenhando
   _GOV_PAINEL_PINTANDO = true;
   try { _govPainelRenderInterno(); } finally { _GOV_PAINEL_PINTANDO = false; }
+  // 30/11 — o número do Tirar do Fluxo depende dos ajustes de status.
+  // Busca uma vez por sessão e redesenha, para o card não mostrar 31 e
+  // virar 30 só depois de aberto.
+  if (!_aacFluxoPronto && typeof aacGarantirAjusteFluxo === 'function') {
+    aacGarantirAjusteFluxo().then(function(){ govPainelRender(); });
+  }
 }
 
 function _govPainelRenderInterno(){
@@ -49873,6 +49900,77 @@ function aacAAEfetivo(r){
   return { aa:novo, ajustado:true, confere:(conf === base), planilha:base };
 }
 var _gaa = function(r){ return aacAAEfetivo(r).aa; };
+
+// ── o ajuste também tira o item do TIRAR DO FLUXO ────────────────
+// André, 30/11: "pq depois de ajustado o item ainda aparece em tirar
+// do fluxo".
+//
+// Porque o card lê a coluna TIRAR DO FLUXO do Upload Backlog, que é um
+// retrato da montagem anterior. O ajuste entra na montagem seguinte —
+// mas ele não vai remontar a base toda vez que corrige um status.
+//
+// Então o card passa a conferir, na hora: para cada item do backlog que
+// tem alguma linha ajustada, olho os fornecedores daquele item no
+// Analista Completo e vejo se, COM o ajuste, algum voltou a ser
+// analisável. Se voltou, o item sai do card — e o cabeçalho do card diz
+// quantos saíram e por quê, em vez de o número mudar sozinho.
+//
+// Item sem nenhum ajuste não é tocado: quem manda nele continua sendo
+// o backlog.
+var _aacFluxoPronto = false;
+async function aacGarantirAjusteFluxo(){
+  if (_aacFluxoPronto) return true;
+  var a = false, b = true;
+  try { a = await aacAjusteCarregar(true); } catch (e) { a = false; }
+  // o Analista Completo só é buscado se houver ajuste para conferir —
+  // sem ajuste nenhum não vale puxar a base inteira do Firebase
+  if (a && aacTemAlgumAjuste()) {
+    try { b = (typeof _anmGarantirDados === 'function') ? await _anmGarantirDados() : false; }
+    catch (e) { b = false; }
+  }
+  _aacFluxoPronto = true;
+  return a && b;
+}
+
+function aacTemAlgumAjuste(){
+  for (var k in _aacAjuste.itens) {
+    if (_aacAjuste.itens[k] && _aacAjuste.itens[k].letra) return true;
+  }
+  return false;
+}
+
+function aacFluxoPorAjuste(){
+  var out = { fora:{}, itensAjustados:0, semBase:false, temAjuste:false };
+  if (!_aacAjuste.carregado || !aacTemAlgumAjuste()) return out;
+  out.temAjuste = true;
+  if (!_aacDados || !_aacDados.length) { out.semBase = true; return out; }
+  var grupos = {};
+  _aacDados.forEach(function(r){
+    var ch = aaCompletoChave(r);
+    (grupos[ch] = grupos[ch] || []).push(r);
+  });
+  Object.keys(grupos).forEach(function(ch){
+    var g = grupos[ch];
+    if (!g.some(function(r){ return aacAjusteDe(r); })) return;
+    out.itensAjustados++;
+    var liberou = g.filter(function(r){ return !aagEhNaoAnalisar(aacAAEfetivo(r).aa); });
+    if (liberou.length) out.fora[ch] = liberou.map(function(r){ return _g(r,'fornecedor'); }).join(', ');
+  });
+  return out;
+}
+
+// o texto que o card e a aba mostram — um só, para os dois não contarem
+// a mesma coisa de jeitos diferentes
+function aacFluxoAviso(f){
+  if (!f || !f.temAjuste) return '';
+  if (f.semBase) return '<span style="font-size:10px;color:var(--vm)">⚠ há ajuste de status '
+    + 'salvo, mas não consegui abrir o Analista Completo para conferir — a lista está como '
+    + 'o backlog deixou</span>';
+  var n = Object.keys(f.fora).length;
+  if (!n) return '';
+  return '<span style="font-size:10px;color:var(--vd)">✎ ' + n + ' item(ns) saíram daqui por '
+    + 'ajuste de status</span>';
+}
 
 async function aacAjustar(idx, valor){
   var r = _aacFiltrado[idx];
