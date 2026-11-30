@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '30/11 15:30';
+var GTO_BUILD = '30/11 18:00';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -23149,7 +23149,9 @@ function gpRenderDetalhe(){
   };
 
   var nRetidos = lista.filter(function(x){ return x.e.retido; }).length;
-  var h = '<div class="cd"><div class="cd-t" style="justify-content:space-between">'
+  // 30/11 — o bloco de atualização em massa, nos cards que a aceitam
+  var h = govupHtml(_gpCard)
+    + '<div class="cd"><div class="cd-t" style="justify-content:space-between">'
     + '<span>' + cpEsc(govNomeCard(_gpCard)) + ' — ' + cpNum(lista.length) + ' RC(s)'
     +   (deEmitir && nRetidos
           ? ' <span style="font-weight:500;font-size:11.5px;color:var(--am)">· '
@@ -24021,9 +24023,436 @@ function rjOrigemHTML(itens){
 }
 
 // O card da Governança de pedidos: lê a mesma base, sem o upload.
+
+// ══════════════════════════════════════════════════════════════════
+//  ATUALIZAÇÃO EM MASSA DOS CARDS DA GOVERNANÇA  (30/11)
+//
+//  André: "em governança vou precisar criar um campo de upload,
+//  apenas para subir uma planilha para atualizar os status — seria a
+//  mesma coisa de eu atualizar um por um no dash, mas quero subir
+//  algumas atualizações em massa. Preciso também que seja criado um
+//  template em cada card para subir a planilha."
+//
+//  Três famílias de card, cada uma com a sua chave e os seus campos:
+//
+//   · emitir / patec / patecman — chave RC + item + oportunidade +
+//     item da OP; atualiza COMENTÁRIO (livre) e CONCLUSÃO (tem de
+//     estar na tabela cadastrada, senão é erro);
+//   · negociar / dpv — mesma chave; atualiza a DATA de negociação;
+//   · rejeitados / rejsup — chave PEDIDO; atualiza MOTIVO (livre) e
+//     CONCLUSÃO (mesma regra da tabela).
+//
+//  Nada é gravado direto: o arquivo é conferido linha a linha e a tela
+//  mostra o que vai mudar e o que deu errado ANTES de aplicar. Subir
+//  em massa sem ver o que vai acontecer é o jeito mais rápido de
+//  estragar muita coisa de uma vez.
+// ══════════════════════════════════════════════════════════════════
+
+var GOVUP_TIPOS = {
+  emissao: { cards:['emitir','patec','patecman'],
+             cab:['RC','Item','Oportunidade','Item da OP','Comentario','Conclusao'],
+             exemplo:['36886812','10','7004688234','1','fornecedor não respondeu','Chamado'] },
+  neg:     { cards:['negociar','dpv'],
+             cab:['RC','Item','Oportunidade','Item da OP','Data'],
+             exemplo:['36886812','10','7004688234','1','05/12/2026'] },
+  rejeite: { cards:['rejeitados','rejsup'],
+             cab:['Pedido','Motivo','Conclusao'],
+             exemplo:['4515772611','fornecedor corrigiu o prazo','Ajustado'] }
+};
+function govupTipo(card){
+  var achou = '';
+  Object.keys(GOVUP_TIPOS).forEach(function(t){
+    if (GOVUP_TIPOS[t].cards.indexOf(card) !== -1) achou = t;
+  });
+  return achou;
+}
+var _govup = {};      // card -> { linhas:[], erros:[], arquivo:'' }
+
+function govupNorm(v){
+  return String(v == null ? '' : v).trim().replace(/\.0+$/, '');
+}
+function govupId(v){
+  var t = govupNorm(v).replace(/[^0-9A-Za-z]/g, '');
+  return t.replace(/^0+(?=.)/, '').toUpperCase();
+}
+
+// A conclusão escrita pela pessoa tem de bater com a tabela do sistema.
+// Comparo sem acento e sem maiúscula — "devolucao" e "Devolução" são a
+// mesma coisa — mas um nome que não existe é ERRO, nunca um chute.
+function govupConclusaoEmissao(v){
+  var t = govupNorm(v);
+  if (!t) return { ok:true, k:'' };          // vazio limpa a conclusão
+  var n = cpNormCab(t);
+  for (var i = 0; i < EMI_CONCLUSOES.length; i++) {
+    var c = EMI_CONCLUSOES[i];
+    if (cpNormCab(c.nome) === n || cpNormCab(c.k) === n) return { ok:true, k:c.k };
+  }
+  return { ok:false, lista:EMI_CONCLUSOES.map(function(c){ return c.nome; }) };
+}
+function govupConclusaoRejeite(v){
+  var t = govupNorm(v);
+  if (!t) return { ok:true, v:'' };
+  var n = cpNormCab(t);
+  for (var i = 0; i < RJ_CONCLUSOES.length; i++) {
+    if (cpNormCab(RJ_CONCLUSOES[i]) === n) return { ok:true, v:RJ_CONCLUSOES[i] };
+  }
+  return { ok:false, lista:RJ_CONCLUSOES.slice() };
+}
+
+// A data vem como o Excel quiser: 05/12/2026, 2026-12-05 ou número de
+// série. Sai sempre em ISO, que é como o dash guarda.
+function govupData(v){
+  if (v === '' || v == null) return { ok:true, iso:'' };
+  var iso = '';
+  try { iso = cpDataISO(v); } catch (e) { iso = ''; }
+  if (!iso) {
+    var t = govupNorm(v);
+    var m = /^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})$/.exec(t);
+    if (m) {
+      var a = m[3].length === 2 ? '20' + m[3] : m[3];
+      iso = a + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[1]).slice(-2);
+    }
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) {
+    return { ok:false, msg:'data não reconhecida — use dia/mês/ano, ex.: 05/12/2026' };
+  }
+  var d = new Date(iso + 'T12:00:00');
+  if (isNaN(d) || d.getUTCFullYear() < 2020 || d.getUTCFullYear() > 2100) {
+    return { ok:false, msg:'data fora do razoável: ' + iso };
+  }
+  return { ok:true, iso:iso };
+}
+
+function govupModelo(card){
+  try {
+    var t = govupTipo(card);
+    if (!t) return;
+    var m = GOVUP_TIPOS[t];
+    var ws = XLSX.utils.aoa_to_sheet([m.cab, m.exemplo]);
+    ws['!cols'] = m.cab.map(function(c){ return { wch: Math.max(14, c.length + 8) }; });
+    // tudo texto: RC, item e pedido têm zero à esquerda e o Excel come
+    m.cab.forEach(function(_, i){
+      var c = XLSX.utils.encode_cell({ r:1, c:i });
+      if (ws[c]) { ws[c].t = 's'; ws[c].z = '@'; }
+    });
+    var wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Atualizacao');
+    XLSX.writeFile(wb, 'Modelo_' + card + '.xlsx');
+  } catch (e) { console.warn('govupModelo:', e); }
+}
+
+// ── a leitura, com conferência linha a linha ─────────────────────
+function govupLer(card, linhas){
+  var t = govupTipo(card);
+  var r = { linhas:[], erros:[], lidas:0, tipo:t };
+  if (!t) { r.erros.push({ l:0, msg:'Este card não aceita atualização em massa.' }); return r; }
+  if (!linhas || !linhas.length) { r.erros.push({ l:0, msg:'Arquivo vazio.' }); return r; }
+  var cab = (linhas[0] || []).map(cpNormCab);
+  var ix = function(nomes){ return _cpAchaCol(cab, nomes); };
+  var col;
+  if (t === 'rejeite') {
+    col = { ped:ix(['PEDIDO','NUMERO_PEDIDO','NUM_PEDIDO']),
+            mot:ix(['MOTIVO']), con:ix(['CONCLUSAO']) };
+    if (col.ped === -1) { r.erros.push({ l:1, msg:'Não achei a coluna Pedido no cabeçalho.' }); return r; }
+  } else {
+    col = { rc:ix(['RC']), seq:ix(['ITEM','SEQ','ITEM_RC']),
+            op:ix(['OPORTUNIDADE','NUMERO_OPORTUNIDADE']),
+            iop:ix(['ITEM_DA_OP','ITEM_OPORTUNIDADE','ITEM_OP']),
+            com:ix(['COMENTARIO','COMENTARIO_LIVRE']), con:ix(['CONCLUSAO']),
+            data:ix(['DATA','DATA_NEGOCIACAO']) };
+    if (col.rc === -1 || col.seq === -1) {
+      r.erros.push({ l:1, msg:'Não achei as colunas RC e Item no cabeçalho.' });
+      return r;
+    }
+  }
+  // o universo do card: só se atualiza o que está nele
+  var doCard = {}, porPedido = {};
+  if (t === 'rejeite') {
+    var base = [];
+    try {
+      base = (card === 'rejeitados')
+        ? rjLinhasItens(rjItens())
+        : rjsLinhasGrade((rjsMontar() || {}).linhas || []);
+    } catch (e0) { base = []; }
+    base.forEach(function(l){
+      var k = govupId(l.pedido);
+      if (k) porPedido[k] = l;
+    });
+  } else {
+    gpItens().forEach(function(it){
+      var e = gpEstado(it);
+      if (e.card !== card) return;
+      doCard[govupId(it.rc) + '|' + govupId(it.seq)] = it;
+    });
+  }
+
+  var vistas = {};
+  for (var n = 1; n < linhas.length; n++) {
+    var l = linhas[n] || [];
+    var nl = n + 1;                        // linha como ela aparece no Excel
+    var pega = function(j){ return j === -1 ? '' : govupNorm(l[j]); };
+    if (!l.length || l.every(function(x){ return govupNorm(x) === ''; })) continue;
+    r.lidas++;
+
+    if (t === 'rejeite') {
+      var ped = govupId(pega(col.ped));
+      if (!ped) { r.erros.push({ l:nl, msg:'linha sem número de pedido' }); continue; }
+      if (vistas[ped]) { r.erros.push({ l:nl, msg:'pedido ' + ped + ' repetido no arquivo' }); continue; }
+      vistas[ped] = 1;
+      var alvo = porPedido[ped];
+      if (!alvo) {
+        r.erros.push({ l:nl, msg:'pedido ' + pega(col.ped) + ' não está neste card' });
+        continue;
+      }
+      var cj = govupConclusaoRejeite(pega(col.con));
+      if (!cj.ok) {
+        r.erros.push({ l:nl, msg:'conclusão "' + pega(col.con) + '" não existe. Use: '
+          + cj.lista.join(', ') });
+        continue;
+      }
+      var atual = rjTrat(alvo) || {};
+      r.linhas.push({ l:nl, chave:rjChaveTrat(alvo), rot:'Pedido ' + alvo.pedido,
+        motivo:pega(col.mot), conclusao:cj.v,
+        antesMotivo:atual.motivo || '', antesConclusao:atual.conclusao || '',
+        mudaMotivo: pega(col.mot) !== (atual.motivo || ''),
+        mudaConclusao: cj.v !== (atual.conclusao || '') });
+      continue;
+    }
+
+    var rc = govupId(pega(col.rc)), seq = govupId(pega(col.seq));
+    if (!rc || !seq) { r.erros.push({ l:nl, msg:'linha sem RC ou sem item' }); continue; }
+    var k = rc + '|' + seq;
+    if (vistas[k]) { r.erros.push({ l:nl, msg:'RC ' + rc + '/' + seq + ' repetida no arquivo' }); continue; }
+    vistas[k] = 1;
+    var it = doCard[k];
+    if (!it) {
+      r.erros.push({ l:nl, msg:'RC ' + pega(col.rc) + '/' + pega(col.seq)
+        + ' não está neste card' });
+      continue;
+    }
+    // a oportunidade e o item da OP são conferência, não busca: se
+    // vierem diferentes do que o dash tem, é erro — atualizar assim
+    // mesmo seria mexer no item errado achando que é o certo
+    var opArq = govupId(pega(col.op)), iopArq = govupId(pega(col.iop));
+    if (opArq && govupId(it.op) && opArq !== govupId(it.op)) {
+      r.erros.push({ l:nl, msg:'RC ' + rc + '/' + seq + ': a oportunidade do arquivo ('
+        + pega(col.op) + ') não bate com a do dash (' + it.op + ')' });
+      continue;
+    }
+    if (iopArq && govupId(it.itemOp) && iopArq !== govupId(it.itemOp)) {
+      r.erros.push({ l:nl, msg:'RC ' + rc + '/' + seq + ': o item da OP do arquivo ('
+        + pega(col.iop) + ') não bate com o do dash (' + it.itemOp + ')' });
+      continue;
+    }
+    var chave = gpChave(it);
+
+    if (t === 'neg') {
+      var dt = govupData(col.data === -1 ? '' : l[col.data]);
+      if (!dt.ok) { r.erros.push({ l:nl, msg:'RC ' + rc + '/' + seq + ': ' + dt.msg }); continue; }
+      var antes = (_gpNeg[chave] || {}).data || '';
+      r.linhas.push({ l:nl, chave:chave, rot:'RC ' + it.rc + '/' + it.seq,
+        data:dt.iso, antesData:antes, mudaData: dt.iso !== antes });
+      continue;
+    }
+
+    var ce = govupConclusaoEmissao(pega(col.con));
+    if (!ce.ok) {
+      r.erros.push({ l:nl, msg:'RC ' + rc + '/' + seq + ': conclusão "' + pega(col.con)
+        + '" não existe. Use: ' + ce.lista.join(', ') });
+      continue;
+    }
+    var ant = emiDe(chave) || {};
+    r.linhas.push({ l:nl, chave:chave, rot:'RC ' + it.rc + '/' + it.seq,
+      comentario:pega(col.com), conclusao:ce.k,
+      antesComentario:ant.comentario || '', antesConclusao:ant.conclusao || '',
+      mudaComentario: pega(col.com) !== (ant.comentario || ''),
+      mudaConclusao: ce.k !== (ant.conclusao || '') });
+  }
+  return r;
+}
+
+async function govupArquivo(card, file){
+  if (!file) return;
+  var st = document.getElementById('govup-status');
+  if (st) st.innerHTML = '⏳ Lendo ' + cpEsc(file.name) + '...';
+  try {
+    var buf = await file.arrayBuffer();
+    var wb = _lerWorkbookBR(buf, file.name);
+    var aba = wb.SheetNames[0], melhor = -1;
+    (wb.SheetNames || []).forEach(function(n){
+      var q = XLSX.utils.sheet_to_json(wb.Sheets[n], { header:1, defval:'', blankrows:false }).length;
+      if (q > melhor) { melhor = q; aba = n; }
+    });
+    var linhas = XLSX.utils.sheet_to_json(wb.Sheets[aba],
+                   { header:1, defval:'', raw:true, blankrows:false });
+    var r = govupLer(card, linhas);
+    r.arquivo = file.name;
+    _govup[card] = r;
+    govupRenderPreview(card);
+  } catch (e) {
+    if (st) st.innerHTML = '<span style="color:var(--vm)">✗ Não consegui ler: '
+      + cpEsc(e.message || e) + '</span>';
+  }
+}
+
+function govupRenderPreview(card){
+  var box = document.getElementById('govup-preview');
+  var st = document.getElementById('govup-status');
+  var r = _govup[card];
+  if (!box || !r) return;
+  var muda = r.linhas.filter(function(x){
+    return x.mudaComentario || x.mudaConclusao || x.mudaData || x.mudaMotivo;
+  });
+  if (st) {
+    st.innerHTML = '<span style="color:' + (r.erros.length ? 'var(--am)' : 'var(--vd)') + '">'
+      + '✓ ' + cpEsc(r.arquivo || '') + ' — ' + cpNum(r.lidas) + ' linha(s) lida(s), '
+      + cpNum(muda.length) + ' com mudança'
+      + (r.erros.length ? ', ' + cpNum(r.erros.length) + ' com erro' : '')
+      + '. <strong>Nada foi gravado ainda.</strong></span>';
+  }
+  var h = '';
+  if (r.erros.length) {
+    h += '<div style="border:1.5px solid var(--vm);background:var(--vmc);border-radius:9px;'
+      + 'padding:10px 12px;margin-top:.6rem;max-height:200px;overflow:auto">'
+      + '<div style="font-size:12px;font-weight:700;color:var(--vm);margin-bottom:5px">'
+      + cpNum(r.erros.length) + ' linha(s) com erro — essas NÃO entram</div>'
+      + r.erros.slice(0, 60).map(function(e){
+          return '<div style="font-size:11.5px;color:var(--tx)">linha ' + e.l + ': '
+            + cpEsc(e.msg) + '</div>';
+        }).join('')
+      + (r.erros.length > 60 ? '<div style="font-size:11px;color:var(--tx2)">… e mais '
+          + cpNum(r.erros.length - 60) + '</div>' : '')
+      + '</div>';
+  }
+  if (muda.length) {
+    h += '<div style="border:1.5px solid var(--brd);border-radius:9px;padding:10px 12px;'
+      + 'margin-top:.6rem;max-height:260px;overflow:auto">'
+      + '<div style="font-size:12px;font-weight:700;color:var(--az);margin-bottom:6px">'
+      + 'O que vai mudar</div>'
+      + muda.slice(0, 80).map(function(x){
+          var p = [];
+          if (x.mudaData) p.push('data: ' + (x.antesData ? cpDataBR(x.antesData) : '—')
+            + ' → <strong>' + (x.data ? cpDataBR(x.data) : '—') + '</strong>');
+          if (x.mudaConclusao) p.push('conclusão: ' + (x.antesConclusao
+            ? cpEsc(r.tipo === 'rejeite' ? x.antesConclusao : emiNome(x.antesConclusao)) : '—')
+            + ' → <strong>' + (x.conclusao
+            ? cpEsc(r.tipo === 'rejeite' ? x.conclusao : emiNome(x.conclusao)) : '—') + '</strong>');
+          if (x.mudaComentario) p.push('comentário atualizado');
+          if (x.mudaMotivo) p.push('motivo atualizado');
+          return '<div style="font-size:11.5px;color:var(--tx);padding:2px 0">'
+            + '<strong>' + cpEsc(x.rot) + '</strong> · ' + p.join(' · ') + '</div>';
+        }).join('')
+      + (muda.length > 80 ? '<div style="font-size:11px;color:var(--tx2)">… e mais '
+          + cpNum(muda.length - 80) + '</div>' : '')
+      + '</div>'
+      + '<div style="margin-top:.7rem;display:flex;gap:8px;flex-wrap:wrap;align-items:center">'
+      + '<button class="btn btn-p" onclick="govupAplicar(\'' + card + '\')">✓ Aplicar '
+      + cpNum(muda.length) + ' mudança(s)</button>'
+      + '<button class="btn btn-s" onclick="govupCancelar(\'' + card + '\')">✕ Descartar</button>'
+      + '</div>';
+  } else if (!r.erros.length) {
+    h += '<div style="font-size:12px;color:var(--tx2);margin-top:.6rem">Nenhuma linha muda '
+      + 'o que já está no dash — nada a aplicar.</div>';
+  }
+  box.innerHTML = h;
+}
+
+function govupCancelar(card){
+  delete _govup[card];
+  var b = document.getElementById('govup-preview'); if (b) b.innerHTML = '';
+  var s = document.getElementById('govup-status'); if (s) s.innerHTML = '';
+}
+
+async function govupAplicar(card){
+  var r = _govup[card];
+  if (!r) return;
+  var muda = r.linhas.filter(function(x){
+    return x.mudaComentario || x.mudaConclusao || x.mudaData || x.mudaMotivo;
+  });
+  if (!muda.length) return;
+  if (!confirm('Aplicar ' + muda.length + ' mudança(s) em ' + govNomeCard(card) + '?\n\n'
+      + 'É o mesmo que atualizar uma a uma no dash.')) return;
+  var st = document.getElementById('govup-status');
+  var n = 0;
+  try {
+    if (r.tipo === 'rejeite') {
+      if (!_rjTrat.carregado) await rjCarregarTratativas();
+      muda.forEach(function(x){
+        var o = _rjTrat.itens[x.chave] || (_rjTrat.itens[x.chave] = { motivo:'', conclusao:'' });
+        if (x.mudaMotivo) o.motivo = x.motivo;
+        if (x.mudaConclusao) o.conclusao = x.conclusao;
+        // a regra da tela vale aqui também: conclusão sem motivo não existe
+        if (!o.motivo) o.conclusao = '';
+        n++;
+      });
+      await rjGravarTratativas();
+    } else if (r.tipo === 'neg') {
+      for (var i = 0; i < muda.length; i++) {
+        var x = muda[i];
+        if (!_gpNeg[x.chave]) _gpNeg[x.chave] = { comentario:'', data:'' };
+        _gpNeg[x.chave].data = x.data;
+        if (!_gpNeg[x.chave].data && !_gpNeg[x.chave].comentario) delete _gpNeg[x.chave];
+        n++;
+      }
+      await gpGravarNeg();
+    } else {
+      for (var j = 0; j < muda.length; j++) {
+        var y = muda[j];
+        // passa pelo mesmo caminho da tela: é ele que guarda o retrato
+        // do item, carimba quem concluiu e move o item de fila
+        if (y.mudaComentario) await emiSalvar(y.chave, 'comentario', y.comentario);
+        if (y.mudaConclusao)  await emiSalvar(y.chave, 'conclusao', y.conclusao);
+        n++;
+      }
+    }
+    govupCancelar(card);
+    if (st) st.innerHTML = '<span style="color:var(--vd)">✓ ' + cpNum(n)
+      + ' item(ns) atualizado(s) pela planilha.</span>';
+    gpRender();
+  } catch (e) {
+    if (st) st.innerHTML = '<span style="color:var(--vm)">✗ Não consegui aplicar: '
+      + cpEsc(e.message || e) + '</span>';
+  }
+}
+
+// O bloco que entra no detalhe do card.
+function govupHtml(card){
+  var t = govupTipo(card);
+  if (!t) return '';
+  var m = GOVUP_TIPOS[t];
+  var quais = t === 'emissao'
+      ? 'comentário e conclusão'
+      : (t === 'neg' ? 'a data de negociação' : 'motivo e conclusão');
+  var lista = t === 'emissao' ? EMI_CONCLUSOES.map(function(c){ return c.nome; }).join(' · ')
+            : (t === 'rejeite' ? RJ_CONCLUSOES.join(' · ') : '');
+  return '<div class="cd" style="margin-bottom:1rem;background:var(--cin)">'
+    + '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">'
+    +   '<div style="font-size:12.5px;font-weight:700;color:var(--az)">⬆ Atualizar em massa '
+    +     'por planilha</div>'
+    +   '<div style="display:flex;gap:8px;flex-wrap:wrap">'
+    +     '<button class="btn btn-s" onclick="govupModelo(\'' + card + '\')">⬇ Baixar modelo</button>'
+    +     '<input type="file" id="govup-file" accept=".xlsx,.xls,.csv" style="display:none" '
+    +       'onchange="govupArquivo(\'' + card + '\', this.files[0]); this.value=\'\';">'
+    +     '<button class="btn btn-p" onclick="document.getElementById(\'govup-file\').click()">'
+    +       '📁 Escolher planilha</button>'
+    +   '</div></div>'
+    + '<div style="font-size:11.5px;color:var(--tx2);margin-top:6px">'
+    +   'Atualiza <strong>' + quais + '</strong> de vários itens de uma vez — o mesmo que '
+    +   'fazer um a um aqui. Chave: <strong>' + m.cab.slice(0, t === 'rejeite' ? 1 : 4).join(' + ')
+    +   '</strong>.'
+    +   (lista ? ' Conclusões aceitas: <strong>' + cpEsc(lista) + '</strong> — qualquer outra '
+              + 'palavra é apontada como erro e a linha não entra.' : '')
+    +   ' Depois de ler, a tela mostra o que vai mudar e você confirma.'
+    + '</div>'
+    + '<div id="govup-status" style="font-size:11.5px;margin-top:7px;min-height:14px"></div>'
+    + '<div id="govup-preview"></div>'
+    + '</div>';
+}
+
 function gpHtmlRejeitados(){
   var itens = rjItens();
-  var h = '<div class="cd"><div class="cd-t" style="justify-content:space-between">'
+  var h = govupHtml('rejeitados')
+    + '<div class="cd"><div class="cd-t" style="justify-content:space-between">'
     + '<span>Rejeitados — ' + cpNum(itens.length) + ' pedido(s) no prazo de recusa</span>'
     + '<span style="display:flex;gap:8px">'
     +   (itens.length ? '<button class="btn btn-s" onclick="gpCopiar()">📋 Copiar p/ equipe</button>'
@@ -26280,7 +26709,8 @@ function gpHtmlRejeiteSup(){
   var faltaMed = !(_rjsMed && _rjsMed.itens && _rjsMed.itens.length);
   var faltaRod = !(_rjsRod && _rjsRod.nCockpit);
 
-  var h = '<div class="cd"><div class="cd-t" style="justify-content:space-between">'
+  var h = govupHtml('rejsup')
+    + '<div class="cd"><div class="cd-t" style="justify-content:space-between">'
     + '<span>Rejeite Supervisor — ' + cpNum(q.total) + ' item(ns) rejeitado(s)</span>'
     + '<span style="display:flex;gap:8px">'
     +   (q.total ? '<button class="btn btn-s" onclick="gpCopiar()">📋 Copiar p/ equipe</button>'
