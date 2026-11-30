@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '30/11 21:40';
+var GTO_BUILD = '30/11 22:30';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -49776,9 +49776,17 @@ function aacLetrasDoTexto(txt){
   return out;
 }
 
+// A chave é montada em dois lugares — na tela, a partir da linha, e na
+// montagem da base, a partir dos campos soltos do item. Uma função só,
+// para as duas não divergirem num espaço ou num número virado texto.
+function aacChaveCampos(rc, seq, op, iop, sap){
+  return [rc, seq, op, iop, sap].map(function(v){
+    var s = String(v == null ? '' : v).trim();
+    return s === '—' ? '' : s;
+  }).join('|');
+}
 function aacChaveAjuste(r){
-  return ['rc','seq','op','itemop','id_sap']
-    .map(function(c){ var v = _g(r, c); return v === '—' ? '' : v; }).join('|');
+  return aacChaveCampos(_g(r,'rc'), _g(r,'seq'), _g(r,'op'), _g(r,'itemop'), _g(r,'id_sap'));
 }
 function aacAjusteDe(r){
   var v = _aacAjuste.itens[aacChaveAjuste(r)];
@@ -53153,6 +53161,7 @@ function pcpAbrir(){
 // lá a coluna 31 é o TIRAR DO FLUXO, e a Planilha Crítica lê por
 // posição — acrescentar coluna no meio quebraria aquela aba.
 var AAG_CAB = ['Analista ','Fila ','ANALISTA AUTOMATICO ','STATUS_FORNECIMENTO',
+  'AJUSTE_STATUS',
   'RC','SEQ','OPORTUNIDADE','ITEM OP',
   'CENTRO','STATUS_PATEC','Familia ','SEGMENTO_FAMILIA','TIPO_FAMILIA',
   'FATURAMENTO_MINIMO','VALOR_PEDIDOFINAL',
@@ -54567,6 +54576,48 @@ async function aagProcessar(){
         + (i.statusDesempatado ? ' (pelo CNPJ)' : '')
         + (stf.recorteCheio ? '' : ' (recorte filtrado — regra desligada)');
     });
+    // ── 30/11 — o ajuste de status manda na planilha ─────────────
+    // André: "o que eu ajustar na coluna ajuste de status, o dash
+    // precisa deixar salvo e sempre que eu subir o upload este dado
+    // deve sobrepor a planilha de upload que eu subir."
+    //
+    // Os ajustes ficam em config/aa_ajuste_status, fora da planilha, e
+    // entram AQUI — antes da classificação. Assim a linha ajustada é
+    // classificada pelo status que ele escolheu, e o ajuste vale no
+    // Tirar do Fluxo, na Planilha Crítica e na distribuição, não só na
+    // tela do Analista Completo.
+    //
+    // A coluna STATUS_FORNECIMENTO continua dizendo o que a base de
+    // famílias traz. O ajuste vai do lado, na coluna AJUSTE_STATUS:
+    // assim a planilha mostra os dois e de onde cada um veio.
+    var _ajLidos = await aacAjusteCarregar(true);
+    var _nAjuste = 0;
+    if (_ajLidos) {
+      itens.forEach(function(i){
+        var aj = _aacAjuste.itens[aacChaveCampos(i.rc, i.seq, i.op, i.iop, i.idSap)];
+        if (!aj || !aj.letra) return;
+        i.statusAjuste = aj.letra;
+        i.statusAjusteTexto = (aacAjusteNome(aj.letra) || aj.letra)
+          + (aj.por ? ' (ajuste de ' + aj.por + ')' : ' (ajuste manual)');
+        i.statusForn = aj.letra;
+        // o ajuste resolveu a ambiguidade desta linha: ela sai das
+        // contas de "mais de um status" logo abaixo
+        i.statusAmbiguo = false;
+        i.statusDesempatado = '';
+        _nAjuste++;
+      });
+    }
+    if (_nAjuste) {
+      aviso.push(cpNum(_nAjuste) + ' linha(s) estão com AJUSTE DE STATUS feito à mão no '
+        + 'Analista Completo. Nelas vale o ajuste, e não a base de famílias — a coluna '
+        + 'AJUSTE_STATUS mostra qual, e a STATUS_FORNECIMENTO continua mostrando o que a '
+        + 'planilha diz.');
+    } else if (!_ajLidos) {
+      aviso.push('Não consegui ler os ajustes de status do Analista Completo. Se houver '
+        + 'algum ajuste salvo, ele NÃO foi aplicado nesta montagem — a base saiu só com o '
+        + 'que a planilha de famílias diz.');
+    }
+
     // 27/11 — quantas linhas pegaram mais de um status. Testei se o
     // CNPJ desempataria: não desempata nenhuma (é o mesmo CNPJ nas duas
     // linhas, o mesmo fornecedor em dois cadastros) e ainda derrubaria
@@ -54667,6 +54718,7 @@ async function aagProcessar(){
         'Fila ': lv.fila || '',
         'ANALISTA AUTOMATICO ': i.aa,
         'STATUS_FORNECIMENTO': i.statusFornTexto || '',
+        'AJUSTE_STATUS': i.statusAjusteTexto || '',
         'RC': i.rc, 'SEQ': i.seq, 'OPORTUNIDADE': i.op, 'ITEM OP': i.iop,
         'CENTRO': i.centro, 'STATUS_PATEC': i.statusPatec,
         'Familia ': i.familia || '', 'SEGMENTO_FAMILIA': i.segmento || '',
