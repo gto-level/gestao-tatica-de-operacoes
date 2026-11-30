@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '30/11 19:15';
+var GTO_BUILD = '30/11 21:40';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -6787,7 +6787,10 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--azm);box
         <div class="kgrid" id="aac-kpis" style="margin-bottom:1rem"></div>
         <!-- Tabela -->
         <div class="cd">
-          <div style="font-size:12px;font-weight:600;color:var(--az);margin-bottom:.5rem" id="aac-count"></div>
+          <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:.5rem">
+            <div style="font-size:12px;font-weight:600;color:var(--az)" id="aac-count"></div>
+            <div style="font-size:11px" id="aac-ajuste-aviso"></div>
+          </div>
           <div id="aac-sem-dados" style="text-align:center;padding:3rem;color:var(--tx2);font-size:13px;display:none">
             📂 Nenhum dado. Acesse ADM → Analista Completo para subir a planilha.
           </div>
@@ -6795,7 +6798,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--azm);box
             <table id="aac-tabela">
               <thead><tr>
                 <th>Analista</th><th>Fila</th><th>Analista Auto.</th>
-                <th>Status Fornecimento</th>
+                <th>Status Fornecimento</th><th>Ajuste de status</th>
                 <th>RC</th><th>Seq</th><th>OP</th><th>Item OP</th>
                 <th>Centro</th><th>Família</th><th>Segmento Família</th><th>Tipo Família</th>
                 <th>Fat. Mín.</th><th>Vlr Pedido</th><th>Vlr Total Julg.</th>
@@ -49671,6 +49674,9 @@ async function aaCompletoCarregar(){
   try{
     const db = getDB();
     if(!db){ if(elAtt) elAtt.textContent = '⚠ Firebase não disponível.'; return; }
+    // 30/11 — os ajustes de status antes da tabela, e relendo sempre:
+    // eles vivem fora da planilha e podem ter mudado desde a última vez.
+    await aacAjusteCarregar(true);
     const meta = await db.collection('aa_completo').doc('aa_completo_meta').get();
     if(!meta.exists){
       if(elSem){ elSem.style.display='block'; }
@@ -49699,6 +49705,191 @@ async function aaCompletoCarregar(){
 function aaCompletoChave(r){
   return [_g(r,'rc'), _g(r,'seq'), _g(r,'op'), _g(r,'itemop')]
     .map(v=>v==='—'?'':v).join('|');
+}
+
+// ════════════════════════════════════════════
+// AJUSTE DE STATUS — Analista Completo
+//
+// André, 30/11: "no analista completo vamos precisar criar uma coluna ao
+// lado do status fornecimento, pode chamar ajuste de status. Como em
+// alguns casos a família pode ter mais de um status, vou precisar criar
+// um campo com os dados aprovado, declaração de interesse, qualificado
+// tecnicamente, reprovado, cancelado. Então nos casos que a planilha
+// puxar mais de um status, eu consiga ajustar (caso queira) o status
+// correto. Quando ajustado, o analista completo vai precisar considerar
+// os dados que eu colocar naquela linha... detalhe importante: apenas
+// deve considerar o ajuste de status onde eu colocar, os demais devem
+// seguir a planilha. Esse ajuste é individual."
+//
+// "Individual" é POR LINHA, não por RC. No print dele o mesmo
+// RC 36749789 / SEQ 10 / OP 7004641765 / ITEM 18 aparece em duas linhas,
+// uma por fornecedor, uma com "Aprovado + Reprovado" e a outra com
+// "Declaração de Interesse". Por isso a chave do ajuste leva o ID SAP do
+// fornecedor: a chave de 4 campos (a do "Ver RC") ajustaria as duas
+// linhas de uma vez.
+//
+// O ajuste NÃO reescreve a planilha. Fica em config/aa_ajuste_status e é
+// aplicado na leitura: subir a base de novo não apaga os ajustes, e
+// tirar o ajuste devolve a linha para o que a planilha diz.
+// ════════════════════════════════════════════
+var AAC_AJUSTE = [
+  { k:'A', nome:'Aprovado' },
+  { k:'D', nome:'Declaração de Interesse' },
+  { k:'Q', nome:'Qualificado tecnicamente' },
+  { k:'R', nome:'Reprovado' },
+  { k:'X', nome:'Cancelado' }
+];
+var AAC_AJUSTE_DOC = 'aa_ajuste_status';
+var _aacAjuste = { itens:{}, atualizadoEm:'', atualizadoPor:'', carregado:false };
+
+function aacAjusteNome(letra){
+  for (var i=0;i<AAC_AJUSTE.length;i++) if (AAC_AJUSTE[i].k === letra) return AAC_AJUSTE[i].nome;
+  return '';
+}
+// Aceita a letra ('R') ou o nome escrito ('Reprovado', 'reprovado').
+function aacAjusteLetra(valor){
+  var v = String(valor == null ? '' : valor).trim();
+  if (!v) return '';
+  var n = cpNormCab(v);
+  for (var i=0;i<AAC_AJUSTE.length;i++){
+    if (AAC_AJUSTE[i].k === v.toUpperCase()) return AAC_AJUSTE[i].k;
+    if (cpNormCab(AAC_AJUSTE[i].nome) === n) return AAC_AJUSTE[i].k;
+  }
+  return '';
+}
+// O caminho de volta: a base grava o status como TEXTO ("Aprovado +
+// Reprovado", e às vezes com " (pelo CNPJ)" no fim). Para reclassificar
+// a linha a regra precisa das letras outra vez.
+// "Falta cadastro na família" não é status: devolve vazio, que é o que
+// desliga a condição da família.
+function aacLetrasDoTexto(txt){
+  var t = String(txt || '').replace(/\(pelo cnpj\)/i, '').trim();
+  if (!t || t === '—') return '';
+  var out = '';
+  t.split('+').forEach(function(p){
+    var n = cpNormCab(p);
+    if (!n) return;
+    for (var k in AAG_ST_FORN){
+      if (cpNormCab(AAG_ST_FORN[k]) === n && out.indexOf(k) === -1) out += k;
+    }
+  });
+  return out;
+}
+
+function aacChaveAjuste(r){
+  return ['rc','seq','op','itemop','id_sap']
+    .map(function(c){ var v = _g(r, c); return v === '—' ? '' : v; }).join('|');
+}
+function aacAjusteDe(r){
+  var v = _aacAjuste.itens[aacChaveAjuste(r)];
+  return (v && v.letra) ? v : null;
+}
+
+async function aacAjusteCarregar(forcar){
+  if (_aacAjuste.carregado && !forcar) return true;
+  try {
+    var db = getDB();
+    if (!db) return false;
+    var doc = await db.collection('config').doc(AAC_AJUSTE_DOC).get();
+    var d = (doc.exists ? doc.data() : null) || {};
+    _aacAjuste.itens = d.itens || {};
+    _aacAjuste.atualizadoEm = d.atualizadoEm || '';
+    _aacAjuste.atualizadoPor = d.atualizadoPor || '';
+    _aacAjuste.carregado = true;
+    return true;
+  } catch (e) { console.error('aacAjusteCarregar:', e); return false; }
+}
+
+// Só grava depois de ter lido. Sem essa trava um set() em cima de itens
+// vazio apagaria os ajustes feitos antes — foi exatamente o que
+// aconteceu no rejeite fornecedor em 29/11.
+async function aacAjusteGravar(){
+  if (!_aacAjuste.carregado) return false;
+  try {
+    var db = getDB();
+    if (!db) return false;
+    _aacAjuste.atualizadoEm = new Date().toISOString();
+    _aacAjuste.atualizadoPor = cpQuem();
+    await db.collection('config').doc(AAC_AJUSTE_DOC).set({
+      itens: _aacAjuste.itens,
+      atualizadoEm: _aacAjuste.atualizadoEm,
+      atualizadoPor: _aacAjuste.atualizadoPor
+    }, { merge:true });
+    return true;
+  } catch (e) { console.error('aacAjusteGravar:', e); return false; }
+}
+
+// A linha do Analista Completo de volta no formato que aagClassificar
+// espera — é a MESMA função que monta a base, para a tela não ter uma
+// segunda régua própria.
+function aacMontarParaRegra(r, letras){
+  var gv = function(c){ var v = _g(r, c); return v === '—' ? '' : v; };
+  return {
+    aprovado: gv('aprovado'), q18: gv('q18'),
+    fatMin: gv('fat_min'), vlrPedido: gv('vlr_pedido'), vlrTotal: gv('vlr_total'),
+    posicao: gv('posicao'),
+    fabForn: gv('fab_forn'), fabPb: gv('fab_pb'),
+    pnForn: gv('pn_forn'), pnPb: gv('pn_pb'),
+    segmento: gv('segmento_familia'), statusForn: letras
+  };
+}
+
+function aacStatusEfetivo(r){
+  var planilha = _g(r,'status_forn');
+  var aj = aacAjusteDe(r);
+  if (!aj) return { texto:planilha, letras:aacLetrasDoTexto(planilha),
+                    ajustado:false, planilha:planilha, por:'', em:'' };
+  return { texto:aacAjusteNome(aj.letra) || planilha, letras:aj.letra,
+           ajustado:true, planilha:planilha, por:aj.por || '', em:aj.em || '' };
+}
+
+// O ANALISTA AUTOMATICO da linha ajustada é RECALCULADO. Trocar só o
+// texto do status deixaria a linha dizendo "NÃO ANALISAR-Fornecedor
+// reprovado na família" com um "Aprovado" do lado.
+//
+// Antes de confiar no recálculo ele é conferido: reclassifica com as
+// letras da PRÓPRIA planilha e compara com o que a planilha gravou. Se
+// não bate, a linha não tem tudo que a regra precisa (um valor que não
+// voltou igual, uma coluna que faltou) — a tela marca com ⚠ em vez de
+// trocar o número calado.
+function aacAAEfetivo(r){
+  var base = _g(r,'aa');
+  var st = aacStatusEfetivo(r);
+  if (!st.ajustado) return { aa:base, ajustado:false, confere:true, planilha:base };
+  if (typeof aagClassificar !== 'function')
+    return { aa:base, ajustado:true, confere:false, planilha:base };
+  var ae = _g(r,'classificacao'); if (ae === '—') ae = '';
+  var conf = '', novo = base;
+  try { conf = aagClassificar(aacMontarParaRegra(r, aacLetrasDoTexto(st.planilha)), ae); } catch (e) { conf = ''; }
+  try { novo = aagClassificar(aacMontarParaRegra(r, st.letras), ae); } catch (e) { novo = base; }
+  return { aa:novo, ajustado:true, confere:(conf === base), planilha:base };
+}
+var _gaa = function(r){ return aacAAEfetivo(r).aa; };
+
+async function aacAjustar(idx, valor){
+  var r = _aacFiltrado[idx];
+  if (!r) return;
+  var el = document.getElementById('aac-ajuste-aviso');
+  if (!_isAdmGeral()){
+    if (el) el.innerHTML = '<span style="color:var(--vm)">O ajuste de status é só da administração.</span>';
+    aaCompletoRenderTabela();
+    return;
+  }
+  var letra = aacAjusteLetra(valor);
+  var chave = aacChaveAjuste(r);
+  if (!_aacAjuste.carregado) await aacAjusteCarregar();
+  if (!letra) delete _aacAjuste.itens[chave];
+  else _aacAjuste.itens[chave] = { letra:letra, nome:aacAjusteNome(letra),
+                                   por:cpQuem(), em:new Date().toISOString() };
+  aaCompletoPopularFiltros();
+  aaCompletoRenderTabela();
+  aaCompletoRenderKpis();
+  if (el) el.innerHTML = '⏳ salvando...';
+  var ok = await aacAjusteGravar();
+  if (el) el.innerHTML = ok
+    ? '<span style="color:var(--vd)">✓ ' + (letra ? 'ajuste salvo' : 'ajuste removido')
+      + ' — RC ' + _g(r,'rc') + ' · ' + _g(r,'fornecedor') + '</span>'
+    : '<span style="color:var(--vm)">✗ não consegui salvar o ajuste. Ele vale só nesta tela até salvar.</span>';
 }
 
 // Mapeamento de colunas reais da planilha
@@ -49736,6 +49927,10 @@ const _AAC_COLS = {
   pn_forn:      ['PARTNUMBER ( Fornecedor)','partnumber(fornecedor)'],
   pn_pb:        ['PARTNUMBER ( Petrobras)','partnumber(petrobas)','partnumber(petrobras)'],
   urgencia:     ['URGENCIA_NECESSIDADE','Urgencia','urgência','Urgência'],
+  // 30/11 — o AE da linha. Entra aqui porque o recálculo do ajuste de
+  // status chama aagClassificar, e ela precisa do AE para montar o
+  // "CLASSIFICAÇÃO <ae>" igual à base.
+  classificacao: ['CLASSIFICACAO','Classificacao','Classificação','AE'],
 };
 
 function aaCompletoGet(r, ...keys){
@@ -49768,7 +49963,9 @@ const _g = (r, campo) => aaCompletoGet(r, campo, ...(_AAC_COLS[campo]||[]));
 function aaCompletoPopularFiltros(){
   const analistas = [...new Set(_aacDados.map(r=>_g(r,'analista')).filter(v=>v!=='—'))].sort();
   const filas     = [...new Set(_aacDados.map(r=>_g(r,'fila')).filter(v=>v!=='—'))].sort();
-  const aas       = [...new Set(_aacDados.map(r=>_g(r,'aa')).filter(v=>v!=='—'))].sort();
+  // o filtro usa o valor que a tela mostra: linha ajustada entra pela
+  // classificação nova, não pela da planilha
+  const aas       = [...new Set(_aacDados.map(r=>_gaa(r)).filter(v=>v!=='—'))].sort();
 
   const sel = id => document.getElementById(id);
   const opts = (arr, sel_el) => {
@@ -49791,7 +49988,7 @@ function aaCompletoFiltrar(){
   _aacFiltrado = _aacDados.filter(r => {
     const analista = _g(r,'analista').toLowerCase();
     const fila     = _g(r,'fila').toLowerCase();
-    const aa       = _g(r,'aa').toLowerCase();
+    const aa       = _gaa(r).toLowerCase();
     const rc       = _g(r,'rc').toLowerCase();
     const op       = _g(r,'op').toLowerCase();
     const forn     = _g(r,'fornecedor').toLowerCase();
@@ -49821,11 +50018,13 @@ function aaCompletoRenderKpis(){
   const rcs = new Set(_aacFiltrado.map(r=>aaCompletoChave(r))).size;
   const forn = new Set(_aacFiltrado.map(r=>aaCompletoGet(r,'CNPJ','cnpj')).filter(v=>v!=='—')).size;
   const ident = _aacFiltrado.filter(r=>_g(r,'identico').toLowerCase().includes('sim')).length;
+  const ajust = _aacFiltrado.filter(r=>aacAjusteDe(r)).length;
   el.innerHTML = `
     <div class="kc"><div class="kn" style="color:var(--az)">${total.toLocaleString('pt-BR')}</div><div class="kl">Total Linhas</div></div>
     <div class="kc"><div class="kn" style="color:var(--vd)">${rcs.toLocaleString('pt-BR')}</div><div class="kl">RCs Únicas</div></div>
     <div class="kc"><div class="kn" style="color:var(--am)">${forn.toLocaleString('pt-BR')}</div><div class="kl">Fornecedores</div></div>
     <div class="kc"><div class="kn" style="color:var(--vd)">${ident.toLocaleString('pt-BR')}</div><div class="kl">Mat. Idêntico Sim</div></div>
+    <div class="kc"><div class="kn" style="color:var(--am)">${ajust.toLocaleString('pt-BR')}</div><div class="kl">Ajuste de status ✎</div></div>
   `;
 }
 
@@ -49849,11 +50048,32 @@ function aaCompletoRenderTabela(){
     const iop = _g(r,'itemop');
     const aprov = _g(r,'aprovado');
     const chave = [rc==='—'?'':rc, seq==='—'?'':seq, op==='—'?'':op, iop==='—'?'':iop].join('|');
+    // 30/11 — status e classificação da LINHA: se ela tem ajuste manual,
+    // é o ajuste que vale, e a classificação vem recalculada.
+    const st = aacStatusEfetivo(r);
+    const ef = aacAAEfetivo(r);
+    // a marca vem NA FRENTE: esta coluna corta o texto com reticências,
+    // e um ✎ no fim do texto não apareceria nunca
+    const marca = ef.ajustado ? (ef.confere ? '✎ ' : '✎⚠ ') : '';
+    const tAa = ef.ajustado
+      ? (ef.confere ? 'recalculado pelo ajuste de status · na planilha: ' + ef.planilha
+                    : 'recalculado pelo ajuste de status, mas a conferência não reproduziu '
+                      + 'o valor da planilha (' + ef.planilha + ') — confira esta linha')
+      : ef.aa;
+    const tSt = st.ajustado
+      ? 'ajuste manual' + (st.por ? ' de ' + st.por : '') + ' · a planilha diz: ' + st.planilha
+      : st.texto;
+    const opcoes = AAC_AJUSTE.map(o =>
+      `<option value="${o.k}"${st.ajustado && st.letras===o.k ? ' selected' : ''}>${o.nome}</option>`).join('');
     return `<tr>
       <td style="font-size:11px">${_g(r,'analista')}</td>
       <td style="font-size:11px">${_g(r,'fila')}</td>
-      <td style="font-size:11px;max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${_g(r,'aa')}">${_g(r,'aa')}</td>
-      <td style="font-size:11px;${cor(_g(r,'status_forn'))}" title="${_g(r,'status_forn')}">${_g(r,'status_forn')}</td>
+      <td style="font-size:11px;max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${tAa}">${marca}${ef.aa}</td>
+      <td style="font-size:11px;${cor(st.texto)}" title="${tSt}">${st.texto}${st.ajustado?' ✎':''}</td>
+      <td style="font-size:11px">${_isAdmGeral()
+        ? `<select onchange="aacAjustar(${i}, this.value)" style="font-size:11px;padding:2px 4px;max-width:150px">
+             <option value="">— segue a planilha —</option>${opcoes}</select>`
+        : (st.ajustado ? st.texto + ' ✎' : '—')}</td>
       <td style="font-weight:700;color:var(--az)">${rc}</td>
       <td>${seq}</td>
       <td>${op}</td>
@@ -49935,7 +50155,8 @@ function aaCompletoVerRC(chave){
       <td style="${pnMatch?'color:var(--vd);font-weight:700':''}">${pnPB}</td>
       <td>${_g(r,'fat_min')}</td>
       <td>${_g(r,'vlr_pedido')}</td>
-      <td>${_g(r,'aa')}</td>
+      <td>${aacStatusEfetivo(r).texto}${aacStatusEfetivo(r).ajustado?' ✎':''}</td>
+      <td>${_gaa(r)}${aacAAEfetivo(r).ajustado?' ✎':''}</td>
     </tr>`;
   }).join('');
 
@@ -49943,7 +50164,8 @@ function aaCompletoVerRC(chave){
     <thead><tr style="background:#f0f4f8">
       <th>Posição</th><th>CNPJ</th><th>Fornecedor</th><th>Aprov/Reprov</th><th>Q18</th>
       <th>Mat. Idêntico</th><th>Fabric. (Forn)</th><th>Fabric. (PB)</th>
-      <th>PN (Forn)</th><th>PN (PB)</th><th>Fat. Mín.</th><th>Vlr Pedido</th><th>Analista Auto.</th>
+      <th>PN (Forn)</th><th>PN (PB)</th><th>Fat. Mín.</th><th>Vlr Pedido</th>
+      <th>Status Fornecimento</th><th>Analista Auto.</th>
     </tr></thead>
     <tbody>${rows}</tbody>
   </table>`;
@@ -49954,20 +50176,31 @@ function aaCompletoVerRC(chave){
 function aaCompletoExportar(){
   if(!_aacFiltrado.length){ alert('Nenhum dado para exportar.'); return; }
   const wb = XLSX.utils.book_new();
+  // 30/11 — o que sai no Excel é o que a tela mostra (com o ajuste),
+  // mas as duas colunas "(planilha)" vão do lado para não perder de
+  // onde o número veio.
   const colNomes = ['Analista','Fila','Analista Automático','Status Fornecimento',
+    'Ajuste de status','Status Forn. (planilha)','Analista Auto. (planilha)',
     'RC','Seq','Oportunidade','Item OP','Centro',
     'Família','Segmento Família','Tipo Família','Faturamento Mínimo','Valor Pedido Final','Valor Total Julgamento',
     'ID SAP Fornecedor','Posição Fornecedor','CNPJ','Nome Fornecedor','Aprovado/Reprovado',
     'Q18','NM Material','Texto Breve','Material Idêntico','Fabricante (Fornecedor)',
     'Fabricante (Petrobras)','PN (Fornecedor)','PN (Petrobras)','Urgência'];
-  const colCampos = ['analista','fila','aa','status_forn','rc','seq','op','itemop','centro',
+  const colCampos = ['analista','fila','__aa','__st','__aj','status_forn','aa',
+    'rc','seq','op','itemop','centro',
     'familia','segmento_familia','tipo_familia','fat_min','vlr_pedido','vlr_total',
     'id_sap','posicao','cnpj','fornecedor','aprovado',
     'q18','nm','texto','identico','fab_forn',
     'fab_pb','pn_forn','pn_pb','urgencia'];
+  const campo = (r, c) => {
+    if(c === '__aa') return aacAAEfetivo(r).aa;
+    if(c === '__st') return aacStatusEfetivo(r).texto;
+    if(c === '__aj'){ const aj = aacAjusteDe(r); return aj ? aacAjusteNome(aj.letra) : ''; }
+    return _g(r, c);
+  };
   const ws = XLSX.utils.aoa_to_sheet([
     colNomes,
-    ..._aacFiltrado.map(r => colCampos.map(c => { const v=_g(r,c); return v==='—'?'':v; }))
+    ..._aacFiltrado.map(r => colCampos.map(c => { const v=campo(r,c); return v==='—'?'':v; }))
   ]);
   XLSX.utils.book_append_sheet(wb, ws, 'Analista Completo');
   XLSX.writeFile(wb, 'Analista_Completo_' + new Date().toLocaleDateString('pt-BR').split('/').join('-') + '.xlsx');
@@ -50077,18 +50310,20 @@ function _anmCalcular(){
   for(const chave in grupos){
     const aptos=grupos[chave].filter(r=>{
       const ap=_g(r,'aprovado').trim().toLowerCase();
-      const aa=_g(r,'aa').toLowerCase();
+      // 30/11 — o ajuste de status do Analista Completo também vale aqui:
+      // se o ajuste tirou o fornecedor do fluxo, ele não é mais "apto".
+      const aa=_gaa(r).toLowerCase();
       return ap==='aprovado' && !aa.includes('não analisar') && !aa.includes('nao analisar');
     });
     if(!aptos.length){ _anmSemApto.push(chave); continue; }
     aptos.sort((a,b)=>((parseFloat(_g(a,'posicao'))||9999)-(parseFloat(_g(b,'posicao'))||9999)));
-    const r=aptos[0], aa=_g(r,'aa').toLowerCase();
+    const r=aptos[0], aa=_gaa(r).toLowerCase();
     let res;
     if(aa.includes('seguir para pedido')||aa.startsWith('1º melhor')) res={cat:_ANM.PED, motivo:'1º apto marcado como pedido direto — segue para pedido, sem NM.'};
     else res=_anmClassificar(r);
     const p=chave.split('|');
     _anmItens.push({rc:p[0],seq:p[1],op:p[2],iop:p[3],chave,pos:_g(r,'posicao'),forn:_g(r,'fornecedor'),
-      cat:res.cat,motivo:res.motivo,ff:_g(r,'fab_forn'),fp:_g(r,'fab_pb'),pf:_g(r,'pn_forn'),pp:_g(r,'pn_pb'),sinal:_g(r,'aa')});
+      cat:res.cat,motivo:res.motivo,ff:_g(r,'fab_forn'),fp:_g(r,'fab_pb'),pf:_g(r,'pn_forn'),pp:_g(r,'pn_pb'),sinal:_gaa(r)});
   }
   const porRC={};
   for(const it of _anmItens){ (porRC[it.rc]=porRC[it.rc]||[]).push(it); }
