@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '30/11 23:20';
+var GTO_BUILD = '01/12 00:10';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -17592,19 +17592,30 @@ async function fdpSalvarComentario(chave, valor){
   await fdpRender();
 }
 
-// Os botões de justificativa são os MESMOS do fechamento do PATEC —
-// ele pediu assim —, mais a curva de aprendizagem, que só existe aqui.
+// Os botões de justificativa do fechamento dos PEDIDOS. Eram os mesmos
+// do PATEC; em 30/11 ele tirou daqui "Reuniões/alinhamentos", "Itens
+// complexos" e "Suporte a outros times" — e só daqui: no fechamento do
+// PATEC os três continuam.
 var FDP_MOTIVOS = [
-  { t:'Reuniões/alinhamentos',       ico:'🤝' },
   { t:'Volume reduzido de itens',    ico:'📉' },
-  { t:'Itens complexos',             ico:'🔍' },
-  { t:'Suporte a outros times',      ico:'🤲' },
   { t:'Problemas de sistema',        ico:'💻' },
   { t:'Curva de aprendizagem',       ico:'📚' },
   { t:'Meta atingida / Dia normal',  ico:'✅' },
   { t:'Outro',                       ico:'📝' }
 ];
 var FDP_COMENT_MIN = 10;
+
+// 30/11 — um dia já fechado pode estar gravado com um motivo que depois
+// saiu da lista. Ele continua à vista, marcado como fora da lista, em
+// vez de o dia da pessoa passar a parecer fechado sem motivo nenhum.
+function fdpBotaoForaDaLista(motivo){
+  var mv = String(motivo == null ? '' : motivo).trim();
+  if (!mv) return '';
+  if (FDP_MOTIVOS.some(function(o){ return o.t === mv; })) return '';
+  return '<button class="fdia-motivo-btn selecionado" disabled'
+    + ' title="Motivo escolhido antes desta opção sair da lista">📌 '
+    + cpEsc(mv) + ' (fora da lista)</button>';
+}
 
 async function fdpMotivo(m){
   await acpSalvarCampo(acpEuSou(), 'motivoDia', m);
@@ -18078,14 +18089,15 @@ async function fdpRender(){
             + ' onclick="fdpMotivo(\'' + cpEsc(m.t) + '\')">' + m.ico + ' ' + cpEsc(m.t)
             + '</button>';
         }).join('')
+      + fdpBotaoForaDaLista(g.motivoDia)
       + '</div>'
       + '<div style="font-size:11px;font-weight:600;color:var(--tx2);margin-bottom:4px">'
       +   'Comentário' + (obrig ? ' <span style="color:var(--vm)">*</span>' : '') + '</div>'
       + '<div style="font-size:10px;color:var(--tx2);margin-bottom:6px">Mínimo de '
       +   FDP_COMENT_MIN + ' caracteres reais.</div>'
       + '<textarea id="fdp-detalhe" rows="3"' + (fechado ? ' disabled' : '')
-      +   ' onchange="fdpDetalhe(this.value)" placeholder="Ex: fiquei em reunião de alinhamento '
-      +   'na parte da manhã e os itens da tarde dependiam do fornecedor..."'
+      +   ' onchange="fdpDetalhe(this.value)" placeholder="Ex: o volume do dia foi baixo e os '
+      +   'itens que sobraram dependiam de retorno do fornecedor..."'
       +   ' style="width:100%;font-size:12px;padding:8px 10px;border:1.5px solid '
       +   ((obrig && !fdpDetalheValido(g.detalheDia)) ? 'var(--vm)' : 'var(--brd)')
       +   ';border-radius:7px;resize:vertical;font-family:inherit;box-sizing:border-box">'
