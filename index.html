@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '01/12 20:15';
+var GTO_BUILD = '01/12 21:00';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -17505,7 +17505,7 @@ async function fdpCarregarSemana(data){
 
 async function fdpEquipeCarregar(forcar){
   if (_fdpEquipe && !forcar) return _fdpEquipe;
-  var out = { nomes:[], data:'' };
+  var out = { nomes:[], data:'', porData:{} };
   try {
     var db = getDB();
     if (db) {
@@ -17513,21 +17513,76 @@ async function fdpEquipeCarregar(forcar){
       var melhor = null;
       snap.forEach(function(doc){
         var d = doc.data() || {};
-        var dt = d.data || doc.id;
-        var nomes = (d.pessoas || []).length ? d.pessoas
-                  : (d.distribuicao || []).map(function(x){ return x.nome; });
-        if (!nomes.length) return;
-        if (!melhor || String(dt) > String(melhor.data)) melhor = { data:String(dt), nomes:nomes };
+        var dt = String(d.data || doc.id);
+        // os dois: quem foi marcado na tela E quem recebeu item. Até
+        // 01/12 o segundo só era usado quando o primeiro estava vazio,
+        // e quem recebeu demanda sem estar na lista marcada ficava
+        // invisível para o fechamento.
+        var marcados = (d.pessoas || []).slice();
+        (d.distribuicao || []).forEach(function(x){
+          if (!x || !x.nome) return;
+          var jaTem = marcados.some(function(y){ return cpNormNome(y) === cpNormNome(x.nome); });
+          if (!jaTem) marcados.push(x.nome);
+        });
+        if (!marcados.length) return;
+        out.porData[dt] = marcados;
+        if (!melhor || dt > melhor.data) melhor = { data:dt, nomes:marcados };
       });
-      if (melhor) out = { nomes:melhor.nomes.slice(), data:melhor.data };
+      if (melhor) { out.nomes = melhor.nomes.slice(); out.data = melhor.data; }
     }
   } catch (e) { console.warn('fdpEquipeCarregar:', e); }
   _fdpEquipe = out;
   return out;
 }
-function fdpNaEquipe(nome){
+
+// A lista que vale para um dia: a daquele dia, se houver distribuição
+// nele; senão a da mais recente. Antes era SEMPRE a mais recente — uma
+// distribuição de teste num dia à frente escondia a equipe de hoje.
+function fdpEquipeDoDia(data){
+  var e = _fdpEquipe || {};
+  var pd = e.porData || {};
+  if (data && pd[data] && pd[data].length) return { nomes:pd[data], data:data, doDia:true };
+  return { nomes:e.nomes || [], data:e.data || '', doDia:false };
+}
+
+// O dia de quem está na equipe e não recebeu nada: tudo zero, para a
+// tela existir e a pessoa poder fechar o dia.
+function fdpPessoaVazia(nome){
+  return { nome:nome, chave:cpNormNome(nome),
+           emissao:{ total:0, emitidos:0, memorizados:0, sem:0, itens:[] },
+           abrir:{ distribuidos:0, saiu:0, declarado:0, declarou:false, porFila:{} },
+           neg:{ meta:0, feito:0, itens:[] },
+           emitidosDia:fdpEmitidosDia(nome, acpDataSel()),
+           memorizadosDia:fdpMemorizadosDia(nome, acpDataSel()),
+           motivoDia:(acpDe(nome) || {}).motivoDia || '',
+           detalheDia:(acpDe(nome) || {}).detalheDia || '',
+           local:(acpDe(nome) || {}).local || '', folga:!!(acpDe(nome) || {}).folga,
+           fechado:!!(acpDe(nome) || {}).fechado,
+           fechadoEm:((acpDe(nome) || {}).fechado || {}).em || '',
+           declaradoNeg:null, pendentes:0, aJustificar:0, justificados:0,
+           distribuidos:0, feitos:0, pct:0 };
+}
+
+function fdpNaEquipe(nome, data){
   var n = cpNormNome(nome);
-  return ((_fdpEquipe || {}).nomes || []).some(function(x){ return cpNormNome(x) === n; });
+  return fdpEquipeDoDia(data).nomes.some(function(x){ return cpNormNome(x) === n; });
+}
+
+// Alguém com o MESMO primeiro nome, escrito diferente. É o que explica
+// "o João teve demanda e o fechamento diz que ele não está na lista":
+// a distribuição guarda o nome como o gestor digitou e o login traz o
+// nome do cadastro. Não casa sozinho — mostra, para a pessoa saber o
+// que pedir ao gestor.
+function fdpParecidos(nome, data){
+  var n = cpNormNome(nome);
+  if (!n) return [];
+  var p1 = n.split(' ')[0];
+  return fdpEquipeDoDia(data).nomes.filter(function(x){
+    var m = cpNormNome(x);
+    if (m === n) return false;
+    var q1 = m.split(' ')[0];
+    return !!p1 && (q1 === p1 || m.indexOf(n) === 0 || n.indexOf(m) === 0);
+  });
 }
 
 // ── a produção da semana: pedidos EMITIDOS, da medição ───────────
@@ -18404,19 +18459,42 @@ async function fdpRender(){
   // na equipe de pedidos tem o seu dia sempre; a distribuição, quando
   // existe, entra como mais um bloco.
   if (!p) {
-    if (!fdpNaEquipe(eu)) {
-      box.innerHTML = '<div class="al al-b" style="font-size:12px">'
-        + '<strong>' + cpEsc(eu) + '</strong> não está na lista de compradores da '
-        + 'Distribuição do MAPA'
-        + (((_fdpEquipe || {}).data) ? ' (a mais recente é de '
-            + cpDataBR(_fdpEquipe.data) + ')' : '')
-        + ', por isso não há dia para fechar. Peça ao gestor para incluir o nome em '
+    if (!fdpNaEquipe(eu, data)) {
+      // 01/12 — a mensagem dizia só "não está na lista" e parava aí. O
+      // André: "no caso do João teve demanda no nome dele e o
+      // fechamento do dia ficou desta forma". Para resolver isso é
+      // preciso ver COM QUE NOME ele está entrando, QUAL lista foi
+      // usada e QUEM está nela — senão não há o que pedir ao gestor.
+      var _eq = fdpEquipeDoDia(data);
+      var _par = fdpParecidos(eu, data);
+      box.innerHTML = '<div class="al al-b" style="font-size:12px;line-height:1.7">'
+        + 'Você está entrando como <strong>' + cpEsc(eu) + '</strong> e esse nome não está '
+        + 'na lista de compradores da Distribuição do MAPA '
+        + (_eq.doDia ? 'de ' + cpDataBR(data)
+                     : (_eq.data ? 'mais recente (' + cpDataBR(_eq.data) + ') — não há '
+                                 + 'distribuição em ' + cpDataBR(data)
+                                 : '(não achei distribuição nenhuma)'))
+        + ', por isso não há dia para fechar.'
+        + (_par.length
+            ? '<br>Na lista existe <strong>' + _par.map(function(x){ return cpEsc(x); }).join('</strong>, <strong>')
+              + '</strong> — se for você, é o mesmo nome escrito de outro jeito: peça ao gestor '
+              + 'para deixar na distribuição o nome igual ao do seu cadastro.'
+            : '')
+        + (_eq.nomes.length
+            ? '<br><span style="color:var(--tx2)">Na lista: '
+              + _eq.nomes.map(function(x){ return cpEsc(x); }).join(' · ') + '</span>'
+            : '')
+        + '<br>Peça ao gestor para incluir o nome em '
         + '<strong>Controle de Pedidos › Distribuição do MAPA</strong>.</div>';
       return;
     }
-    box.innerHTML = '<div class="al al-a" style="font-size:12px">Não consegui montar o seu '
-      + 'dia. Clique em Atualizar.</div>';
-    return;
+    // está na equipe mas não apareceu na conta do dia: refaz uma vez
+    // (a conta pode ter sido feita antes da lista da equipe carregar) e,
+    // se ainda assim não vier, monta o dia zerado. Quem está na equipe
+    // fecha o dia sempre — era isso que o 30/11 pedia.
+    r = await acpAvaliar(data);
+    p = (r.lista || []).filter(function(x){ return cpNormNome(x.nome) === cpNormNome(eu); })[0];
+    if (!p) p = fdpPessoaVazia(eu);
   }
 
   h += fdpHtmlSemana(p, data);
