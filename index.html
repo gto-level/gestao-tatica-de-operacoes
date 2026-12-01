@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '01/12 22:30';
+var GTO_BUILD = '01/12 23:15';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -2674,6 +2674,8 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--azm);box
         </div>
         <button class="btn btn-p" onclick="cfmBuscarSap()">🏭 BUSCAR FORNECEDOR</button>
       </div>
+
+      <div id="cfm-onde-sobe" style="font-size:11px;color:var(--tx2);margin-top:7px"></div>
 
       <div id="cfm-resultado" style="margin-top:1.25rem"></div>
     </div>
@@ -6979,6 +6981,14 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--azm);box
 
           <div id="aag-passos" style="margin-bottom:1.1rem"></div>
           <div id="aag-uploads" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(215px,1fr));gap:12px"></div>
+
+          <!-- 01/12 — "eu quero as planilhas de upload dos tópicos abaixo
+               fiquem todas no mesmo lugar". Os dois blocos de upload do
+               PATEC / CSPN e da Consulta Família são MOVIDOS para cá na
+               primeira vez que esta tela abre. Movidos, não copiados: é
+               o mesmo HTML e as mesmas funções, então nenhuma amarração
+               muda — só o lugar. -->
+          <div id="aag-bases-consulta" style="margin-top:1.1rem"></div>
 
           <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:1.1rem">
             <button class="btn btn-p" onclick="aagProcessar()">⚙️ Montar tudo</button>
@@ -54925,6 +54935,49 @@ function aagAbrir(){
   aagCarregarEnvios().then(function(){ aagRenderPassos(); });
 }
 
+// As bases de CONSULTA — contatos do PATEC / CSPN e famílias — passam a
+// morar aqui, junto dos outros uploads. O bloco é MOVIDO da página do
+// tópico: mesma função de leitura, mesma gravação, mesmas chaves.
+var AAG_BASES_CONSULTA = [
+  { id:'ctc-card-upload', nome:'PATEC / CSPN', topico:'patec-cspn' },
+  { id:'cfm-card-upload', nome:'Consulta Família', topico:'consulta-familia' }
+];
+function aagMontarBasesConsulta(){
+  try {
+    var destino = document.getElementById('aag-bases-consulta');
+    if (!destino) return;
+    var adm = false;
+    try { adm = _isAdmGeral(); } catch (e) {}
+    var moveu = 0;
+    AAG_BASES_CONSULTA.forEach(function(b){
+      var el = document.getElementById(b.id);
+      if (!el) return;
+      if (el.parentNode !== destino) destino.appendChild(el);
+      el.style.display = adm ? 'block' : 'none';
+      if (adm) moveu++;
+    });
+    var tit = document.getElementById('aag-bases-titulo');
+    if (!moveu) { if (tit) tit.remove(); return; }
+    if (!tit) {
+      tit = document.createElement('div');
+      tit.id = 'aag-bases-titulo';
+      tit.style.cssText = 'font-size:12.5px;font-weight:700;color:var(--az);margin:0 0 .6rem';
+      tit.innerHTML = '🗄️ Bases de consulta <span style="font-weight:500;color:var(--tx2)">'
+        + '— não entram na montagem; alimentam os tópicos PATEC / CSPN e Consulta Família, '
+        + 'e ficam guardadas até você subir de novo</span>';
+      destino.insertBefore(tit, destino.firstChild);
+    }
+  } catch (e) { console.warn('aagMontarBasesConsulta:', e); }
+}
+
+// o bloco ainda está na página do tópico? Só aí o tópico manda no
+// display dele — depois de movido, quem manda é a Montar tudo
+function aagBlocoNoTopico(id){
+  var el = document.getElementById(id);
+  var dest = document.getElementById('aag-bases-consulta');
+  return !!el && (!dest || el.parentNode !== dest);
+}
+
 function aagPintarUploads(){
   var box = document.getElementById('aag-uploads');
   if (!box) return;
@@ -54981,6 +55034,7 @@ function aagPintarUploads(){
         })()
       + '</div>';
   }).join('');
+  aagMontarBasesConsulta();
 }
 
 // ── baixar a LISTA que já está salva ──────────────────────────────
@@ -61815,7 +61869,11 @@ function cfmInfo(){
 
 function cfmAbrirTopico(){
   var up = document.getElementById('cfm-card-upload');
-  if (up) up.style.display = _isAdmGeral() ? '' : 'none';
+  if (up && aagBlocoNoTopico('cfm-card-upload')) up.style.display = _isAdmGeral() ? '' : 'none';
+  var ond = document.getElementById('cfm-onde-sobe');
+  if (ond) ond.innerHTML = aagBlocoNoTopico('cfm-card-upload') ? ''
+    : 'A base é atualizada em <strong>Analista Automático › Montar tudo</strong>, junto dos '
+      + 'outros uploads.';
   cfmInfo();
   if (!_cfm.carregada) cfmCarregar().then(cfmInfo);
   var b = document.getElementById('cfm-busca');
@@ -61839,13 +61897,19 @@ function ctcAbrir(){
   }
   var up = document.getElementById('ctc-card-upload');
   // em Pedidos o upload fica na Montar base, como ele pediu — aqui o
-  // card não aparece para ninguém
-  if (up) up.style.display = (_isAdmGeral() && !ctcEhPedidos()) ? '' : 'none';
+  // card não aparece para ninguém. E, no PATEC, depois que o bloco é
+  // movido para a Montar tudo, quem manda no display dele é de lá.
+  if (up && aagBlocoNoTopico('ctc-card-upload')) {
+    up.style.display = (_isAdmGeral() && !ctcEhPedidos()) ? '' : 'none';
+  }
   var ond = document.getElementById('ctc-onde-sobe');
   if (ond) ond.innerHTML = ctcEhPedidos()
     ? 'A base desta frente é atualizada em <strong>Controle de Pedidos › Montar base</strong>. '
       + 'Ela é só daqui: o que o PATEC sobe não aparece nesta tela, e o contrário também não.'
-    : '';
+    : (!aagBlocoNoTopico('ctc-card-upload')
+        ? 'A base é atualizada em <strong>Analista Automático › Montar tudo</strong>, junto '
+          + 'dos outros uploads.'
+        : '');
   ctcInfo();
   if (!ctcDoModulo()) ctcCarregar(true).then(ctcInfo);
   var c = document.getElementById('ctc-centro');
