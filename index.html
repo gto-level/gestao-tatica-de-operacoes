@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '01/12 15:10';
+var GTO_BUILD = '01/12 16:05';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -59691,12 +59691,27 @@ function ctcPatecDoCentro(centro){
   var c = ctcCentroChave(centro);
   if (!c) return [];
   var lista = ((_ctc.porCentro || {})[c] || []).filter(function(i){ return ctcEhPatec(i.t); });
+  // Uma pessoa, uma entrada. Na planilha dela a mesma pessoa aparece
+  // uma vez por especialidade (e às vezes com a chave em caixa
+  // diferente): sem agrupar, o centro 293 saía com "AVAA | AVAA | AVAA"
+  // e três vezes o mesmo nome. Agrupa pela CHAVE e junta as
+  // especialidades dela com vírgula — a informação continua inteira e
+  // dá para ler.
   var vistos = {}, out = [];
   lista.forEach(function(i){
-    var ch = ctcNorm(i.k) + '|' + ctcNorm(i.n) + '|' + ctcNorm(i.e);
-    if (vistos[ch]) return;
-    vistos[ch] = 1;
-    out.push(i);
+    var id = ctcNorm(i.k) || ctcNorm(i.n);
+    if (!id) return;
+    var j = vistos[id];
+    if (!j) {
+      j = vistos[id] = { k:i.k, n:i.n, e:'', t:i.t, _esp:{} };
+      out.push(j);
+    }
+    // o Distribuidor manda no tipo: se a pessoa é as duas coisas no
+    // centro, ela entra como Distribuidor
+    if (ctcNorm(i.t).indexOf('DISTRIBUIDOR') !== -1) j.t = i.t;
+    var esp = String(i.e == null ? '' : i.e).trim();
+    var ke = ctcNorm(esp);
+    if (esp && !j._esp[ke]) { j._esp[ke] = 1; j.e = j.e ? (j.e + ', ' + esp) : esp; }
   });
   out.sort(function(a2, b2){
     var pa = ctcNorm(a2.t).indexOf('DISTRIBUIDOR') !== -1 ? 0 : 1;
