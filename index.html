@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '01/12 10:20';
+var GTO_BUILD = '01/12 11:40';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -21409,7 +21409,13 @@ function mdLerMapa(linhas, forcar){
   // `forcar` = esta aba inteira é de um status só (as abas Emitir pedido
   // patec / manual). Lá a coluna ANALISTA_AUTOMATICO diz outra coisa, ou nem
   // existe — quem manda é a aba.
-  var ALVOS = forcar ? ['ANALISTA_AUTOMATICO', 'RC_ITEM', 'NUMERO_OPORTUNIDADE'] : ['ANALISTA_AUTOMATICO'];
+  // 01/12 — numa aba de status único o cabeçalho era reconhecido só por
+  // três nomes. A aba de pedido manual costuma vir sem ANALISTA_AUTOMATICO
+  // e sem RC_ITEM, e aí ela era lida como "sem cabeçalho" e não entrava
+  // ninguém. Basta qualquer coluna que identifique o item.
+  var ALVOS = forcar
+    ? ['ANALISTA_AUTOMATICO', 'RC_ITEM', 'NUMERO_OPORTUNIDADE', 'OPORTUNIDADE', 'RC']
+    : ['ANALISTA_AUTOMATICO'];
   var iCab = -1, cabs = [];
   for (var k = 0; k < Math.min(linhas.length, 15); k++) {
     var c = (linhas[k] || []).map(cpNormCab);
@@ -21543,14 +21549,42 @@ function mdLerMapa(linhas, forcar){
 // status não vivem na coluna ANALISTA_AUTOMATICO da aba MAPA — cada um tem
 // a sua aba. A aba é a fonte de verdade do seu status: o que vier da aba
 // MAPA com esse status é descartado para não contar duas vezes.
+// 01/12 — "os itens quando eu subo o mapa do dia, a aba emitir pedido
+// manual não está lendo".
+//
+// A busca era só por nome exato: a aba tinha de se chamar "Emitir
+// pedido manual" ou "Emitir pedido patec manual", letra por letra
+// (sem acento e sem caixa). Qualquer outro jeito de escrever — um
+// "de", um hífen, "p/ pedido", "Emitir PATEC manual" — e a aba
+// simplesmente não existia para o upload.
+//
+// Agora há duas tentativas: o nome exato, como antes; e, se nenhuma
+// bater, a primeira aba cujo nome CONTÉM as palavras de `contem` e
+// nenhuma das de `nao`. O achado por semelhança é dito na tela — ele
+// acerta quase sempre, mas quem confere é você.
 var MD_ABAS_PEDIDO = [
-  { chave:'patec',    abas:['Emitir pedido patec'] },
-  { chave:'patecman', abas:['Emitir pedido manual', 'Emitir pedido patec manual'] }
+  // os pedaços são curtos de propósito: "PEDIDO" pega "pedidos" e
+  // "MANUA" pega "manual" e "manuais"
+  { chave:'patec',    abas:['Emitir pedido patec'],
+    contem:['PEDIDO','PATEC'], nao:['MANUA'] },
+  { chave:'patecman', abas:['Emitir pedido manual', 'Emitir pedido patec manual'],
+    contem:['PEDIDO','MANUA'], nao:[] }
 ];
 function _mdAchaAba(nomes, alvos){
   for (var a = 0; a < alvos.length; a++) {
     var alvo = cpNormCab(alvos[a]);
     for (var i = 0; i < nomes.length; i++) if (cpNormCab(nomes[i]) === alvo) return nomes[i];
+  }
+  return null;
+}
+function _mdAbaParecida(nomes, contem, nao){
+  if (!contem || !contem.length) return null;
+  for (var i = 0; i < nomes.length; i++) {
+    var n = cpNormCab(nomes[i]);
+    var temTodas = contem.every(function(t){ return n.indexOf(t) !== -1; });
+    if (!temTodas) continue;
+    var proibida = (nao || []).some(function(t){ return n.indexOf(t) !== -1; });
+    if (!proibida) return nomes[i];
   }
   return null;
 }
@@ -21571,10 +21605,17 @@ async function mdLerArquivo(file){
   r.itens.forEach(function(i){ if (!i.deAba) i.deAba = nome; });
 
   r.abasPedido = [];
+  r.abasDoArquivo = (wb.SheetNames || []).slice();
   MD_ABAS_PEDIDO.forEach(function(ap){
     var sn = _mdAchaAba(wb.SheetNames || [], ap.abas);
+    var porSemelhanca = false;
     if (!sn) {
-      r.abasPedido.push({ aba: ap.abas[0], chave: ap.chave, achou: false, n: 0 });
+      sn = _mdAbaParecida(wb.SheetNames || [], ap.contem, ap.nao);
+      porSemelhanca = !!sn;
+    }
+    if (!sn) {
+      r.abasPedido.push({ aba: ap.abas[0], chave: ap.chave, achou: false, n: 0,
+                          existentes: (wb.SheetNames || []).slice() });
       return;
     }
     var sub;
@@ -21583,13 +21624,20 @@ async function mdLerArquivo(file){
       sub = mdLerMapa(ls, ap.chave);
     } catch (e) {
       console.warn('aba ' + sn + ':', e);
-      r.abasPedido.push({ aba: sn, chave: ap.chave, achou: true, erro: e.message, n: 0 });
+      r.abasPedido.push({ aba: sn, chave: ap.chave, achou: true, erro: e.message, n: 0,
+                          porSemelhanca: porSemelhanca });
       return;
     }
     r.itens = r.itens.filter(function(i){ return i.statusChave !== ap.chave; });
     r.cabPorAba[sn] = sub.cabecalho || [];
     sub.itens.forEach(function(i){ i.deAba = sn; r.itens.push(i); });
-    r.abasPedido.push({ aba: sn, chave: ap.chave, achou: true, n: sub.itens.length });
+    // o aviso da aba (cabeçalho não reconhecido, aba vazia) vinha sendo
+    // jogado fora: a tela mostrava "0" e nenhum motivo
+    r.abasPedido.push({ aba: sn, chave: ap.chave, achou: true, n: sub.itens.length,
+                        porSemelhanca: porSemelhanca,
+                        lidas: sub.lidas || 0, aviso: sub.aviso || '',
+                        cab: (sub.cabecalho || []).filter(function(x){ return String(x).trim(); })
+                               .slice(0, 12) });
   });
 
   // recontar depois de trocar os itens dos dois status
@@ -21653,9 +21701,32 @@ async function mdUpload(file){
     await gpSalvarBase(r, mdDataSel());
     mdPintarAtividades();
     var _detAbas = (r.abasPedido || []).map(function(a){
-      return a.achou
-        ? ' · aba <strong>' + cpEsc(a.aba) + '</strong>: ' + cpNum(a.n) + (a.erro ? ' (erro: ' + cpEsc(a.erro) + ')' : '')
-        : ' · <span style="color:var(--am)">sem a aba <strong>' + cpEsc(a.aba) + '</strong></span>';
+      if (!a.achou) {
+        return '<div style="color:var(--vm);font-size:11px;margin-top:4px">✗ não achei a aba '
+          + '<strong>' + cpEsc(a.aba) + '</strong> — o arquivo tem: '
+          + cpEsc((a.existentes || []).join(' · ')) + '</div>';
+      }
+      if (a.erro) {
+        return '<div style="color:var(--vm);font-size:11px;margin-top:4px">✗ aba <strong>'
+          + cpEsc(a.aba) + '</strong>: ' + cpEsc(a.erro) + '</div>';
+      }
+      // 0 item numa aba que existe é problema, não resultado: a tela
+      // diz por quê e mostra o cabeçalho que leu
+      if (!a.n) {
+        return '<div style="color:var(--am);font-size:11px;margin-top:4px">⚠ a aba <strong>'
+          + cpEsc(a.aba) + '</strong> existe mas não trouxe item nenhum'
+          + (a.aviso ? ' — ' + cpEsc(a.aviso) : '')
+          + ((a.cab || []).length
+              ? '. Cabeçalho lido: ' + cpEsc((a.cab || []).join(' · '))
+              : '. Não achei cabeçalho nas 15 primeiras linhas.')
+          + '</div>';
+      }
+      return '<div style="font-size:11px;margin-top:4px">· aba <strong>' + cpEsc(a.aba)
+        + '</strong>: ' + cpNum(a.n) + ' item(ns)'
+        + (a.porSemelhanca
+            ? ' <span style="color:var(--am)">(achei pelo nome parecido — confira se é esta '
+              + 'aba mesmo)</span>' : '')
+        + '</div>';
     }).join('');
     if (st) st.innerHTML = '<span style="color:var(--vd)">✓ <strong>' + cpEsc(file.name) + '</strong> — aba '
       + cpEsc(r.aba) + ', ' + cpNum(r.lidas) + ' linhas lidas, ' + cpNum(r.total)
