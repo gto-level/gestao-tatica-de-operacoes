@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '01/12 16:05';
+var GTO_BUILD = '01/12 16:40';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -3461,12 +3461,12 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--azm);box
               <strong>mesmo padrão do Excel de controle</strong> (Dia, Comprador, Atividade,
               SLA, RC, Item, Oportunidade, Item da OP, Centro, propostas válidas e Situação),
               já com o que ficou na fila marcado.
-              A aba <strong>Abrir PATEC</strong> leva mais quatro colunas no fim:
-              <strong>Texto breve</strong> (do MAPA) e, pelo <strong>centro</strong> do item,
-              a <strong>chave</strong>, o <strong>nome</strong> e a <strong>especialidade</strong>
-              de quem atende aquele centro como Distribuidor ou Analista de PATEC — a base é a do
-              tópico PATEC / CSPN. Mais de uma pessoa no centro: vão todas, separadas por
-              “|”, na mesma ordem nas três colunas.
+              A aba <strong>Abrir PATEC</strong> leva mais cinco colunas no fim:
+              <strong>Texto breve</strong> (do MAPA) e, pelo <strong>centro</strong> do item, a
+              <strong>chave</strong>, o <strong>nome</strong>, o <strong>tipo de contato</strong> e a
+              <strong>especialidade</strong> de quem atende aquele centro como Distribuidor ou
+              Analista de PATEC — a base é a do tópico PATEC / CSPN. Mais de uma pessoa no
+              centro: vão todas, separadas por “|”, na mesma ordem nas quatro colunas.
             </div>
             <div style="font-size:10.5px;color:var(--tx2);margin-top:6px;line-height:1.6">
               A mesma oportunidade fica sempre com o mesmo comprador, nunca é dividida ·
@@ -32153,10 +32153,14 @@ function _mdxCampoContato(i, campo){
   return l.map(function(c){ return String(c[campo] == null ? '' : c[campo]).trim(); })
           .join(MDX_SEP_CONTATO);
 }
+// 01/12, segundo pedido: "vamos adicionar mais uma coluna (tipo de
+// contato) entre nome e especialidade" — a mesma coluna que a tela do
+// PATEC / CSPN mostra.
 var CTRL_EXCEL_COLS_PATEC = [
   { t:'Texto breve',    wch:46, v:function(i){ return i.texto || ''; } },
   { t:'Chave do PATEC', wch:22, v:function(i){ return _mdxCampoContato(i, 'k'); } },
   { t:'Nome',           wch:42, v:function(i){ return _mdxCampoContato(i, 'n'); } },
+  { t:'Tipo contato',   wch:30, v:function(i){ return _mdxCampoContato(i, 't'); } },
   { t:'Especialidade',  wch:34, v:function(i){ return _mdxCampoContato(i, 'e'); } }
 ];
 
@@ -59703,12 +59707,20 @@ function ctcPatecDoCentro(centro){
     if (!id) return;
     var j = vistos[id];
     if (!j) {
-      j = vistos[id] = { k:i.k, n:i.n, e:'', t:i.t, _esp:{} };
+      j = vistos[id] = { k:i.k, n:i.n, e:'', t:'', _esp:{}, _tip:{} };
       out.push(j);
     }
-    // o Distribuidor manda no tipo: se a pessoa é as duas coisas no
-    // centro, ela entra como Distribuidor
-    if (ctcNorm(i.t).indexOf('DISTRIBUIDOR') !== -1) j.t = i.t;
+    // o tipo segue a mesma regra da especialidade: quem é Distribuidor
+    // E Analista no mesmo centro aparece com os dois, em vez de a tela
+    // escolher um e esconder o outro
+    var tip = String(i.t == null ? '' : i.t).trim();
+    var kt = ctcNorm(tip);
+    if (tip && !j._tip[kt]) {
+      j._tip[kt] = 1;
+      // Distribuidor primeiro, também dentro da célula
+      j.t = (kt.indexOf('DISTRIBUIDOR') !== -1 && j.t) ? (tip + ', ' + j.t)
+                                                       : (j.t ? (j.t + ', ' + tip) : tip);
+    }
     var esp = String(i.e == null ? '' : i.e).trim();
     var ke = ctcNorm(esp);
     if (esp && !j._esp[ke]) { j._esp[ke] = 1; j.e = j.e ? (j.e + ', ' + esp) : esp; }
