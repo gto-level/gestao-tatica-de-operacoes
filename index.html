@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '01/12 18:40';
+var GTO_BUILD = '01/12 19:30';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -24755,13 +24755,13 @@ function rjOrigemHTML(itens){
 // ══════════════════════════════════════════════════════════════════
 
 var GOVUP_TIPOS = {
-  emissao: { cards:['emitir','patec','patecman'],
+  emissao: { rotulo:'emissão', cards:['emitir','patec','patecman'],
              cab:['RC','Item','Oportunidade','Item da OP','Comentario','Conclusao'],
              exemplo:['36886812','10','7004688234','1','fornecedor não respondeu','Chamado'] },
-  neg:     { cards:['negociar','dpv'],
+  neg:     { rotulo:'negociação', cards:['negociar','dpv'],
              cab:['RC','Item','Oportunidade','Item da OP','Data'],
              exemplo:['36886812','10','7004688234','1','05/12/2026'] },
-  rejeite: { cards:['rejeitados','rejsup'],
+  rejeite: { rotulo:'rejeite', cards:['rejeitados','rejsup'],
              cab:['Pedido','Motivo','Conclusao'],
              exemplo:['4515772611','fornecedor corrigiu o prazo','Ajustado'] }
 };
@@ -24885,10 +24885,33 @@ function govupLer(card, linhas){
       if (k) porPedido[k] = l;
     });
   } else {
+    // 01/12 — o universo é o de TODOS os cards deste tipo, não só o do
+    // card onde ele está.
+    //
+    // André: "ontem fui subir os itens de negociar em upload, porém
+    // alguns apareceram de novo pra mim; desconfio que na distribuição
+    // ele faz uma única planilha e na hora de subir eu deveria ter
+    // separado."
+    //
+    // Era isso mesmo: a exportação devolve UMA aba "Negociar" com os
+    // dois status (Negociar Preço e acima do limite DPV), e o upload
+    // recusava, com "não está neste card", tudo o que era do outro —
+    // e esses itens ficavam sem data e voltavam a aparecer. No arquivo
+    // dele de 30/11, 5 das 25 linhas caíram assim.
+    //
+    // A atualização é a MESMA operação nos cards de um tipo (data, ou
+    // comentário + conclusão), então aceitar os dois é correto. Cada
+    // linha diz de qual card ela é, e a prévia conta quantas vieram do
+    // card vizinho — ninguém atualiza nada sem ver.
+    var _cardsTipo = (GOVUP_TIPOS[t] || {}).cards || [card];
     gpItens().forEach(function(it){
       var e = gpEstado(it);
-      if (e.card !== card) return;
-      doCard[govupId(it.rc) + '|' + govupId(it.seq)] = it;
+      if (_cardsTipo.indexOf(e.card) === -1) return;
+      var k2 = govupId(it.rc) + '|' + govupId(it.seq);
+      if (doCard[k2] && e.card !== card) return;   // o card aberto tem preferência
+      doCard[k2] = it;
+      r.cardDe = r.cardDe || {};
+      r.cardDe[k2] = e.card;
     });
   }
 
@@ -24932,8 +24955,20 @@ function govupLer(card, linhas){
     vistas[k] = 1;
     var it = doCard[k];
     if (!it) {
+      // dizer ONDE ele está vale mais do que dizer que não está aqui
+      var _ond = ' — não está no MAPA de hoje', _achei = false;
+      try {
+        gpItens().forEach(function(x){
+          if (_achei) return;
+          if (govupId(x.rc) + '|' + govupId(x.seq) !== k) return;
+          _achei = true;
+          var ec = gpEstado(x).card;
+          _ond = ec ? (' — hoje ele está em ' + (govNomeCard(ec) || ec))
+                    : ' — hoje ele não está em card nenhum';
+        });
+      } catch (e9) {}
       r.erros.push({ l:nl, msg:'RC ' + pega(col.rc) + '/' + pega(col.seq)
-        + ' não está neste card' });
+        + ' não está nos cards de ' + ((GOVUP_TIPOS[t] || {}).rotulo || 'deste tipo') + _ond });
       continue;
     }
     // a oportunidade e o item da OP são conferência, não busca: se
@@ -24952,11 +24987,14 @@ function govupLer(card, linhas){
     }
     var chave = gpChave(it);
 
+    var _cardLinha = (r.cardDe || {})[k] || card;
+
     if (t === 'neg') {
       var dt = govupData(col.data === -1 ? '' : l[col.data]);
       if (!dt.ok) { r.erros.push({ l:nl, msg:'RC ' + rc + '/' + seq + ': ' + dt.msg }); continue; }
       var antes = (_gpNeg[chave] || {}).data || '';
       r.linhas.push({ l:nl, chave:chave, rot:'RC ' + it.rc + '/' + it.seq,
+        card:_cardLinha, outroCard:(_cardLinha !== card),
         data:dt.iso, antesData:antes, mudaData: dt.iso !== antes });
       continue;
     }
@@ -24969,6 +25007,7 @@ function govupLer(card, linhas){
     }
     var ant = emiDe(chave) || {};
     r.linhas.push({ l:nl, chave:chave, rot:'RC ' + it.rc + '/' + it.seq,
+      card:_cardLinha, outroCard:(_cardLinha !== card),
       comentario:pega(col.com), conclusao:ce.k,
       antesComentario:ant.comentario || '', antesConclusao:ant.conclusao || '',
       mudaComentario: pega(col.com) !== (ant.comentario || ''),
@@ -25017,6 +25056,21 @@ function govupRenderPreview(card){
       + '. <strong>Nada foi gravado ainda.</strong></span>';
   }
   var h = '';
+  // 01/12 — a exportação devolve UMA aba por tipo (a "Negociar" tem os
+  // dois status), então um arquivo quase sempre tem linhas do card
+  // vizinho. Elas entram, mas a prévia diz quantas são e de onde.
+  var _viz = {};
+  r.linhas.forEach(function(x){ if (x.outroCard) _viz[x.card] = (_viz[x.card] || 0) + 1; });
+  var _nViz = Object.keys(_viz).reduce(function(m, k2){ return m + _viz[k2]; }, 0);
+  if (_nViz) {
+    h += '<div style="border:1.5px solid var(--azm);background:var(--azc);border-radius:9px;'
+      + 'padding:9px 12px;margin-top:.6rem;font-size:11.5px;color:var(--az)">ℹ '
+      + cpNum(_nViz) + ' linha(s) deste arquivo são de outro card do mesmo grupo ('
+      + Object.keys(_viz).map(function(k2){
+          return cpNum(_viz[k2]) + ' em ' + cpEsc(govNomeCard(k2)); }).join(', ')
+      + '). Elas são atualizadas lá — a planilha da distribuição traz os dois juntos, '
+      + 'então não precisa separar.</div>';
+  }
   if (r.erros.length) {
     h += '<div style="border:1.5px solid var(--vm);background:var(--vmc);border-radius:9px;'
       + 'padding:10px 12px;margin-top:.6rem;max-height:200px;overflow:auto">'
@@ -25046,7 +25100,10 @@ function govupRenderPreview(card){
           if (x.mudaComentario) p.push('comentário atualizado');
           if (x.mudaMotivo) p.push('motivo atualizado');
           return '<div style="font-size:11.5px;color:var(--tx);padding:2px 0">'
-            + '<strong>' + cpEsc(x.rot) + '</strong> · ' + p.join(' · ') + '</div>';
+            + '<strong>' + cpEsc(x.rot) + '</strong>'
+            + (x.outroCard ? ' <span style="color:var(--az)">(' + cpEsc(govNomeCard(x.card))
+                             + ')</span>' : '')
+            + ' · ' + p.join(' · ') + '</div>';
         }).join('')
       + (muda.length > 80 ? '<div style="font-size:11px;color:var(--tx2)">… e mais '
           + cpNum(muda.length - 80) + '</div>' : '')
@@ -25149,6 +25206,9 @@ function govupHtml(card){
     +   (lista ? ' Conclusões aceitas: <strong>' + cpEsc(lista) + '</strong> — qualquer outra '
               + 'palavra é apontada como erro e a linha não entra.' : '')
     +   ' Depois de ler, a tela mostra o que vai mudar e você confirma.'
+    +   ' O arquivo pode trazer itens dos outros cards deste grupo ('
+    +   cpEsc(m.cards.map(function(c){ return govNomeCard(c); }).join(' · '))
+    +   '): eles são atualizados no card certo, não precisa separar a planilha.'
     + '</div>'
     + '<div id="govup-status" style="font-size:11.5px;margin-top:7px;min-height:14px"></div>'
     + '<div id="govup-preview"></div>'
