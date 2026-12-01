@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '01/12 21:00';
+var GTO_BUILD = '01/12 22:30';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -13888,6 +13888,51 @@ function cpNormNome(n){
     .normalize('NFD').replace(/[\u0300-\u036f]/g,'')
     .toUpperCase().replace(/\s+/g,' ').trim();
 }
+// ── O MESMO NOME ESCRITO DE OUTRO JEITO (01/12) ──────────────────
+// André: "o dash não consegue fazer o ajuste para não ter problema de
+// não ficar igual?"
+//
+// Consegue. O nome da pessoa entra no sistema por três portas — o
+// cadastro do login, a lista que o gestor digita na distribuição e a
+// medição — e cada uma escreve do seu jeito: "João", "João Pedro",
+// "João Pedro Alves". Exigir igualdade exata é o que fazia a pessoa
+// ficar sem o dia dela.
+//
+// A regra: o PRIMEIRO nome tem de bater, e todos os pedaços do nome
+// mais curto têm de aparecer no mais longo, na mesma ordem. Então
+// "João" = "João Pedro Alves" e "João Alves" = "João Pedro Alves", mas
+// "João Pedro" ≠ "João Carlos".
+function cpMesmaPessoa(a, b){
+  var x = cpNormNome(a), y = cpNormNome(b);
+  if (!x || !y) return false;
+  if (x === y) return true;
+  var tx = x.split(' '), ty = y.split(' ');
+  if (tx[0] !== ty[0]) return false;
+  var menor = tx.length <= ty.length ? tx : ty;
+  var maior = tx.length <= ty.length ? ty : tx;
+  var i = 0;
+  for (var j = 0; j < maior.length && i < menor.length; j++) {
+    if (maior[j] === menor[i]) i++;
+  }
+  return i === menor.length;
+}
+
+// O nome DA LISTA que corresponde a quem está entrando. Devolve vazio
+// quando não acha — e também quando acha MAIS DE UM: com dois Joões na
+// equipe, escolher um no chute gravaria o dia de um na conta do outro.
+// O exato sempre vence o parecido.
+function cpAchaNome(nome, lista){
+  var n = cpNormNome(nome);
+  var achados = (lista || []).filter(function(x){ return cpMesmaPessoa(nome, x); });
+  if (!achados.length) return '';
+  var exato = achados.filter(function(x){ return cpNormNome(x) === n; });
+  if (exato.length) return exato[0];
+  return achados.length === 1 ? achados[0] : '';
+}
+function cpNomesParecidos(nome, lista){
+  return (lista || []).filter(function(x){ return cpMesmaPessoa(nome, x); });
+}
+
 function cpEstaFora(nome){
   var n = cpNormNome(nome);
   return (_cpFora || []).some(function(x){ return cpNormNome(x) === n; });
@@ -13946,8 +13991,36 @@ async function cpCarregarFora(){
   } catch (e) { console.warn('cpCarregarFora:', e); }
 }
 
+// Quem está usando o dash. É a MESMA conta do nome que aparece no
+// topo — tem de ser, senão a tela chama a pessoa de um jeito e o
+// sistema a trata como outra.
+//
+// André, 01/12, com o print do João: a tela dizia "ADM não está na
+// lista de compradores" com "João" escrito no canto. O colabLogado só
+// existe para quem está amarrado a um colaborador do PATEC
+// (perfil.colabNome); nas frentes com base própria, como Pedidos,
+// ninguém tem — e tudo que é "eu" caía no balde 'ADM': o fechamento do
+// dia, a justificativa, o carimbo de quem gravou.
+function cpNomeDoLogin(){
+  try {
+    var p = (typeof _authPerfil !== 'undefined' && _authPerfil) ? _authPerfil
+          : (window._authPerfil || null);
+    if (p) {
+      if (p.colabNome) return p.colabNome;
+      if (p.nome) return p.nome;
+    }
+    var u = (typeof _authUser !== 'undefined' && _authUser) ? _authUser : (window._authUser || null);
+    if (u) {
+      if (u.displayName) return u.displayName;
+      if (u.email) return String(u.email).split('@')[0].replace(/[._-]+/g, ' ');
+    }
+  } catch (e) {}
+  return '';
+}
 function cpQuem(){
   try { if (typeof colabLogado !== 'undefined' && colabLogado) return colabLogado; } catch (e) {}
+  var n = cpNomeDoLogin();
+  if (n) return n;
   return 'ADM';
 }
 
@@ -15384,7 +15457,18 @@ function acpEhAdm(){
 function acpEhAdmPleno(){
   try { return !!(_authPerfil && _authPerfil.perfil === 'adm'); } catch (e) { return false; }
 }
-function acpEuSou(){ return cpQuem(); }
+// Quem eu sou PARA O DIA: o nome como a distribuição daquele dia
+// escreve, quando dá para saber. Assim o dia é lido e a justificativa é
+// gravada com a mesma chave — antes um lia por "João Pedro Alves" e o
+// outro gravava em "João", e os dois ficavam pela metade.
+function acpEuSou(){
+  var n = cpQuem();
+  try {
+    var alvo = cpAchaNome(n, fdpEquipeDoDia(acpDataSel()).nomes);
+    if (alvo) return alvo;
+  } catch (e) {}
+  return n;
+}
 
 // O balde de uma pessoa dentro do dia. Criar na hora de escrever, não na
 // de ler: assim um dia sem nada não gera documento vazio.
@@ -17564,8 +17648,7 @@ function fdpPessoaVazia(nome){
 }
 
 function fdpNaEquipe(nome, data){
-  var n = cpNormNome(nome);
-  return fdpEquipeDoDia(data).nomes.some(function(x){ return cpNormNome(x) === n; });
+  return !!cpAchaNome(nome, fdpEquipeDoDia(data).nomes);
 }
 
 // Alguém com o MESMO primeiro nome, escrito diferente. É o que explica
@@ -17574,23 +17657,26 @@ function fdpNaEquipe(nome, data){
 // nome do cadastro. Não casa sozinho — mostra, para a pessoa saber o
 // que pedir ao gestor.
 function fdpParecidos(nome, data){
-  var n = cpNormNome(nome);
-  if (!n) return [];
-  var p1 = n.split(' ')[0];
-  return fdpEquipeDoDia(data).nomes.filter(function(x){
-    var m = cpNormNome(x);
-    if (m === n) return false;
-    var q1 = m.split(' ')[0];
-    return !!p1 && (q1 === p1 || m.indexOf(n) === 0 || n.indexOf(m) === 0);
-  });
+  return cpNomesParecidos(nome, fdpEquipeDoDia(data).nomes);
 }
 
 // ── a produção da semana: pedidos EMITIDOS, da medição ───────────
 // André: "emitidos sem justificativa (35); se tiver menos que 35
 // gravados tem que justificar, mesmo se tiver um número maior em
 // memorizado."
+// A medição vem de outro sistema e escreve o nome do comprador do
+// jeito dela. Resolvo UMA vez qual nome da medição é esta pessoa: se
+// houver dois parecidos, fica no exato — somar os dois inflaria a
+// produção de alguém.
+function fdpNomeNaMedicao(nome){
+  var nomes = [];
+  ((_monConv || {}).conv || []).forEach(function(c){
+    if (c && c.nome && nomes.indexOf(c.nome) === -1) nomes.push(c.nome);
+  });
+  return cpAchaNome(nome, nomes) || nome;
+}
 function fdpEmitidosDia(nome, dia){
-  var n = cpNormNome(nome), t = 0;
+  var n = cpNormNome(fdpNomeNaMedicao(nome)), t = 0;
   ((_monConv || {}).conv || []).forEach(function(c){
     if (c.dia !== dia) return;
     if (cpNormNome(c.nome) !== n) return;
@@ -17599,7 +17685,7 @@ function fdpEmitidosDia(nome, dia){
   return t;
 }
 function fdpMemorizadosDia(nome, dia){
-  var n = cpNormNome(nome), t = 0;
+  var n = cpNormNome(fdpNomeNaMedicao(nome)), t = 0;
   ((_monConv || {}).conv || []).forEach(function(c){
     if (c.dia !== dia || cpNormNome(c.nome) !== n) return;
     t += +c.mem || 0;
@@ -18451,7 +18537,8 @@ async function fdpRender(){
   var data = acpDataSel();
   var r = _acpAval && _acpAval.data === data ? _acpAval : await acpAvaliar(data);
   var eu = acpEuSou();
-  var p = (r.lista || []).filter(function(x){ return cpNormNome(x.nome) === cpNormNome(eu); })[0];
+  var _nomeNaConta = cpAchaNome(eu, (r.lista || []).map(function(x){ return x.nome; }));
+  var p = (r.lista || []).filter(function(x){ return x.nome === _nomeNaConta; })[0];
   var g = acpDe(eu);
   var h = '<div id="fdp-aviso"></div>';
 
@@ -18467,6 +18554,18 @@ async function fdpRender(){
       // usada e QUEM está nela — senão não há o que pedir ao gestor.
       var _eq = fdpEquipeDoDia(data);
       var _par = fdpParecidos(eu, data);
+      if (_par.length > 1) {
+        // dois nomes parecidos: escolher um no chute gravaria o dia de
+        // uma pessoa na conta da outra
+        box.innerHTML = '<div class="al al-a" style="font-size:12px;line-height:1.7">'
+          + 'Você está entrando como <strong>' + cpEsc(eu) + '</strong> e na lista de '
+          + 'compradores de ' + cpDataBR(_eq.data || data) + ' há <strong>mais de um nome '
+          + 'parecido</strong>: ' + _par.map(function(x){ return cpEsc(x); }).join(' · ')
+          + '. Não dá para saber qual é você sem chutar — e chutar gravaria o seu dia na '
+          + 'conta de outra pessoa. Peça ao gestor para deixar na distribuição o seu nome '
+          + 'igual ao do cadastro.</div>';
+        return;
+      }
       box.innerHTML = '<div class="al al-b" style="font-size:12px;line-height:1.7">'
         + 'Você está entrando como <strong>' + cpEsc(eu) + '</strong> e esse nome não está '
         + 'na lista de compradores da Distribuição do MAPA '
@@ -18493,7 +18592,8 @@ async function fdpRender(){
     // se ainda assim não vier, monta o dia zerado. Quem está na equipe
     // fecha o dia sempre — era isso que o 30/11 pedia.
     r = await acpAvaliar(data);
-    p = (r.lista || []).filter(function(x){ return cpNormNome(x.nome) === cpNormNome(eu); })[0];
+    var _n2 = cpAchaNome(eu, (r.lista || []).map(function(x){ return x.nome; }));
+    p = (r.lista || []).filter(function(x){ return x.nome === _n2; })[0];
     if (!p) p = fdpPessoaVazia(eu);
   }
 
@@ -62925,7 +63025,10 @@ function _entrarNoApp(){
   const badge = document.getElementById('topbar-user-badge');
   if(badge){
     badge.style.display = 'flex';
-    const nome = _authPerfil?.colabNome || _authPerfil?.nome || _authUser?.email?.split('@')[0] || '—';
+    // o mesmo nome que o cpQuem usa — as duas pontas não podem divergir
+    const nome = (typeof cpNomeDoLogin === 'function' ? cpNomeDoLogin() : '')
+               || _authPerfil?.colabNome || _authPerfil?.nome
+               || _authUser?.email?.split('@')[0] || '—';
     const av = document.getElementById('topbar-user-avatar');
     const nm = document.getElementById('topbar-user-nome');
     if(av) av.textContent = nome[0].toUpperCase();
