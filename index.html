@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '01/12 12:30';
+var GTO_BUILD = '01/12 13:40';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -2571,6 +2571,8 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--azm);box
         Em <strong>PATEC</strong> entram <em>Distribuidor de PATEC</em> e <em>Analista de PATEC</em>;
         em <strong>Ponto focal</strong>, todos os pontos focais (Demandante, PN titular e suplente, Bens).
       </div>
+
+      <div id="ctc-onde-sobe" style="font-size:11px;color:var(--tx2);margin-top:7px"></div>
 
       <div id="ctc-resultado" style="margin-top:1.25rem"></div>
     </div>
@@ -10415,7 +10417,10 @@ function go(id, el) {
   // Tópicos que dividem uma página só: o Painel FAST tem três entradas
   // no menu e uma página, trocando a aba interna.
   const PAGINA_ALIAS = { 'reuniao-fast-itens':'reuniao-fast', 'reuniao-fast-bruta':'reuniao-fast',
-                         'reuniao-fast-upload':'reuniao-fast' };
+                         'reuniao-fast-upload':'reuniao-fast',
+                         // o PATEC / CSPN do módulo Pedidos é a MESMA tela do
+                         // PATEC, lendo a base da frente ativa
+                         'patec-cspn-pedidos':'patec-cspn' };
   const page = document.getElementById('p-' + (PAGINA_ALIAS[id] || id));
   console.log('[go] id='+id+' | page encontrada='+!!page+' | page.id='+(page?.id||'null'));
   if (page) {
@@ -10564,7 +10569,7 @@ function go(id, el) {
   }, 100);
   if(id==='consulta-q18') setTimeout(()=>{ if(!_q18Impedidos.size) q18CarregarFirebase(); }, 100);
   if(id==='formatacao-query') setTimeout(()=>{ try{ fqAbrir(); }catch(e){} }, 60);
-  if(id==='patec-cspn') setTimeout(()=>{ try{ ctcAbrir(); }catch(e){} }, 60);
+  if(id==='patec-cspn' || id==='patec-cspn-pedidos') setTimeout(()=>{ try{ ctcAbrir(); }catch(e){} }, 60);
   if(id==='comparativo-pn') setTimeout(()=>{ try{ cpnAbrir(); }catch(e){} }, 60);
   if(id==='consulta-familia') setTimeout(()=>{ try{ cfmAbrirTopico(); }catch(e){} }, 60);
   if(id==='adm') setTimeout(()=>{
@@ -18775,6 +18780,24 @@ var MB_FONTES = [
     } },
   // 16/11: a Q18 ao lado dos Prioritários, como ele pediu. É base
   // SEMANAL — não entra na cobrança de "não é de hoje".
+  // 01/12 — a base de contatos do tópico PATEC / CSPN desta frente.
+  // Base de consulta, atualizada "de tempo em tempo": não entra na
+  // cobrança de arquivo do dia. O card só existe para o ADM, que é
+  // quem atualiza esta base — para os outros ele nem aparece na lista,
+  // senão pareceria um arquivo faltando.
+  { k:'contatos', nome:'Contatos PATEC / CSPN', ico:'📇',
+    aceita:'.csv,.xlsx,.xls,.xlsb',
+    alimenta:'tópico PATEC / CSPN desta frente — contatos por centro',
+    handler:'ctcUpload', obrigatorio:false, semanal:true,
+    get oculto(){ try { return !_isAdmGeral(); } catch (e) { return true; } },
+    estado:function(){
+      if (!ctcDoModulo()) return { tem:false, arquivo:'', quando:'', resumo:'' };
+      return { tem: !!_ctc.total, arquivo:_ctc.arquivo || '',
+               quando:_ctc.atualizadoEm || '',
+               resumo: _ctc.total
+                 ? (cpNum(_ctc.total) + ' contatos · '
+                    + cpNum(Object.keys(_ctc.porCentro || {}).length) + ' centros') : '' };
+    } },
   { k:'q18', nome:'Q18 — Fornecedor impedido', ico:'🚫',
     aceita:'.xlsx,.xls,.xlsb,.csv',
     alimenta:'Consulta de fornecedor impedido no módulo de Pedidos',
@@ -18944,6 +18967,21 @@ var MB_COLUNAS = {
     mbCol('Item da RC (em branco = a RC inteira)',
           ['SEQ','ITEM','LINHAREQUISICAO','LINHA_REQUISICAO','ITEM_RC','ITEM_DA_RC'], '')
   ],
+  // 01/12 — a planilha de contatos do tópico PATEC / CSPN. O leitor é
+  // ctcLer: ele acha o cabeçalho pela dupla Chave + Centro e lê tudo
+  // pelo nome, nunca por posição.
+  contatos: [
+    mbCol('Chave', ['CHAVE'], '', true),
+    mbCol('Nome', ['NOME','CONTATO'], ''),
+    mbCol('Centro', ['CENTRO'], '', true),
+    mbCol('Gerência', ['GERENCIA'], ''),
+    mbCol('Especialidade', ['ESPECIALIDADE'], ''),
+    mbCol('Tipo contato (Ponto Focal / Distribuidor de PATEC / Analista de PATEC)',
+          ['TIPO_CONTATO','TIPO_DE_CONTATO'], ''),
+    mbCol('Tipo demanda', ['TIPO_DEMANDA','TIPO_DE_DEMANDA'], ''),
+    mbCol('Ativo do centro', ['ATIVO_DO_CENTRO','ATIVO'], ''),
+    mbCol('Observação', ['OBSERVACAO','OBS'], '')
+  ],
   q18: [
     mbCol('Código SAP do fornecedor', ['COD_SAP_AJUST','COD_SAP','CODIGO_SAP'], 'A', true),
     mbCol('Razão social', ['RAZAO_SOCIAL_EMPRESA','RAZAO_SOCIAL','FORNECEDOR'], 'B'),
@@ -19080,8 +19118,12 @@ function mbBaixarModelo(){
       });
       var ws = XLSX.utils.aoa_to_sheet(aoa);
       ws['!cols'] = [{ wch:42 }, { wch:60 }, { wch:14 }, { wch:12 }, { wch:30 }];
-      // o nome da aba do Excel não aceita mais de 31 caracteres
-      XLSX.utils.book_append_sheet(wb, ws, String(f.nome).slice(0, 28));
+      // o nome da aba do Excel não aceita mais de 31 caracteres — nem
+      // : \ / ? * [ ]. O "Contatos PATEC / CSPN" tem barra, e sem
+      // trocar a barra o Excel recusa o arquivo INTEIRO: nenhuma aba
+      // seria baixada por causa do nome de uma.
+      XLSX.utils.book_append_sheet(wb, ws,
+        String(f.nome).replace(/[:\\\/?*\[\]]/g, '-').slice(0, 28));
       indice.push([f.nome, lista.length,
                    lista.filter(function(c){ return c.obrig; }).length,
                    lista.filter(function(c){ return c.letra; }).length]);
@@ -19156,6 +19198,7 @@ async function mbAbrir(){
   try { await rjAbrir(); } catch (e) {}
   try { await stbCarregar(stbDataSel()); } catch (e) {}
   try { await monCarregarLista(); monPintarEscolha(); } catch (e) {}
+  try { if (!ctcDoModulo()) await ctcCarregar(true); } catch (e) {}
   mbRender();
   mbPintarMedicao();
 }
@@ -59531,7 +59574,10 @@ function fqAbrir(){
 
 var CTC_CHUNK = 600;               // ~115 KB por documento; o teto é 1 MB
 var _ctc = { itens:[], porCentro:{}, arquivo:'', total:0,
-             atualizadoEm:'', atualizadoPor:'', posUsadas:[], carregada:false };
+             atualizadoEm:'', atualizadoPor:'', posUsadas:[], carregada:false,
+             // de qual módulo é a base que está na memória: PATEC e
+             // Pedidos têm bases diferentes e a tela é a mesma
+             de:'' };
 var _ctcRes = { linhas:[], termos:[], tipo:'todos', porConter:false };
 var _ctcOrd = { col:'n', asc:true };
 var _ctcTudo = false;
@@ -59821,6 +59867,51 @@ function ctcIndexar(){
 function _ctcSt(html){
   var el = document.getElementById('ctc-upload-status');
   if (el) el.innerHTML = html;
+  // no módulo Pedidos o upload mora no card da Montar base: o recado
+  // tem de aparecer lá também, senão some
+  var el2 = document.getElementById('mb-st-contatos');
+  if (el2) el2.innerHTML = html;
+}
+
+// ── a mesma tela, duas bases ──────────────────────────────────────
+// André, 01/12: "em pedido precisamos criar um tópico chamado
+// patec/cspn. Os dados deverão ser carregados através do upload que
+// ficará junto no tópico controle de pedidos MONTAR BASE. Preciso que o
+// formato deste tópico seja igual ao formato do módulo PATEC."
+//
+// A tela é a MESMA (uma cópia divergiria no primeiro ajuste); o que
+// muda é de onde o dado vem. No PATEC a base vive no endereço único das
+// duas frentes (fbSetGeral → projeto do ADLV). Em Pedidos ela vive na
+// base do próprio módulo, que é outro projeto do Firebase: o que for
+// subido num lado não aparece no outro, e é assim que tem de ser —
+// "não pode afetar em nada o módulo PATEC".
+function ctcEhPedidos(){
+  try { return typeof _moduloAtivo !== 'undefined' && _moduloAtivo === 'pedidos'; }
+  catch (e) { return false; }
+}
+function ctcModuloAtual(){
+  try { return typeof _moduloAtivo !== 'undefined' ? _moduloAtivo : ''; } catch (e) { return ''; }
+}
+// o que está na memória é da base DESTE módulo?
+function ctcDoModulo(){ return !!_ctc.carregada && _ctc.de === ctcModuloAtual(); }
+
+async function ctcSet(doc, dados){
+  if (!ctcEhPedidos()) return await fbSetGeral('config', doc, dados);
+  try {
+    var db = getDB();
+    if (!db) return false;
+    await db.collection('config').doc(doc).set(dados, { merge:true });
+    return true;
+  } catch (e) { console.warn('ctcSet:', doc, e.message); return false; }
+}
+async function ctcGet(doc){
+  if (!ctcEhPedidos()) return await fbGetGeral('config', doc);
+  try {
+    var db = getDB();
+    if (!db) return null;
+    var d = await db.collection('config').doc(doc).get();
+    return d.exists ? d.data() : null;
+  } catch (e) { console.warn('ctcGet:', doc, e.message); return null; }
 }
 
 async function ctcUpload(file){
@@ -59842,6 +59933,7 @@ async function ctcUpload(file){
     _ctc.atualizadoPor = cpQuem();
     _ctc.posUsadas = r.posUsadas;
     _ctc.carregada = true;
+    _ctc.de = ctcModuloAtual();
     ctcIndexar();
 
     _ctcSt('⏳ Gravando ' + r.lidas + ' linhas...');
@@ -59869,16 +59961,16 @@ async function ctcGravar(cabecalho){
     var itens = _ctc.itens;
     var chunks = Math.ceil(itens.length / CTC_CHUNK) || 1;
     for (var c = 0; c < chunks; c++) {
-      var ok = await fbSetGeral('config', 'contatos_' + c,
+      var ok = await ctcSet('contatos_' + c,
         { itens:itens.slice(c * CTC_CHUNK, (c + 1) * CTC_CHUNK) });
       if (!ok) return false;
     }
     // Sobrou pedaço de uma base maior? Esvazia, senão a busca acharia
     // gente que já saiu da planilha.
     var antes = +(_ctc.chunksGravados || 0);
-    for (var d = chunks; d < antes; d++) await fbSetGeral('config', 'contatos_' + d, { itens:[] });
+    for (var d = chunks; d < antes; d++) await ctcSet('contatos_' + d, { itens:[] });
     _ctc.chunksGravados = chunks;
-    return await fbSetGeral('config', 'contatos_meta', {
+    return await ctcSet('contatos_meta', {
       arquivo:_ctc.arquivo, total:_ctc.total, chunks:chunks,
       cabecalho:cabecalho || [], posUsadas:_ctc.posUsadas || [],
       atualizadoEm:_ctc.atualizadoEm, atualizadoPor:_ctc.atualizadoPor
@@ -59887,12 +59979,13 @@ async function ctcGravar(cabecalho){
 }
 
 async function ctcCarregar(forcar){
-  if (_ctc.carregada && !forcar) return true;
+  // base de outro módulo na memória não vale: recarrega
+  if (_ctc.carregada && !forcar && _ctc.de === ctcModuloAtual()) return true;
   try {
-    var m = await fbGetGeral('config', 'contatos_meta');
-    if (!m) { _ctc.carregada = true; ctcInfo(); return false; }
+    var m = await ctcGet('contatos_meta');
+    if (!m) { _ctc.carregada = true; _ctc.de = ctcModuloAtual(); ctcInfo(); return false; }
     var n = +m.chunks || 1, pedidos = [];
-    for (var c = 0; c < n; c++) pedidos.push(fbGetGeral('config', 'contatos_' + c));
+    for (var c = 0; c < n; c++) pedidos.push(ctcGet('contatos_' + c));
     var partes = await Promise.all(pedidos);
     var itens = [];
     partes.forEach(function(p){ ((p || {}).itens || []).forEach(function(i){ itens.push(i); }); });
@@ -59904,12 +59997,13 @@ async function ctcCarregar(forcar){
     _ctc.posUsadas = m.posUsadas || [];
     _ctc.chunksGravados = n;
     _ctc.carregada = true;
+    _ctc.de = ctcModuloAtual();
     ctcIndexar();
     ctcInfo();
     return true;
   } catch (e) {
     console.warn('ctcCarregar:', e);
-    _ctc.carregada = true; ctcInfo(); return false;
+    _ctc.carregada = true; _ctc.de = ctcModuloAtual(); ctcInfo(); return false;
   }
 }
 
@@ -61235,10 +61329,25 @@ function cpnAbrir(){
 }
 
 function ctcAbrir(){
+  // entrou vindo de outro módulo: o que está na memória é da outra
+  // base. Limpa antes de desenhar, senão a tela mostra por um instante
+  // os contatos do módulo errado.
+  if (_ctc.carregada && _ctc.de !== ctcModuloAtual()) {
+    _ctc.carregada = false; _ctc.itens = []; _ctc.porCentro = {};
+    _ctc.arquivo = ''; _ctc.total = 0; _ctc.atualizadoEm = ''; _ctc.atualizadoPor = '';
+    try { ctcLimpar(); } catch (e) {}
+  }
   var up = document.getElementById('ctc-card-upload');
-  if (up) up.style.display = _isAdmGeral() ? '' : 'none';
+  // em Pedidos o upload fica na Montar base, como ele pediu — aqui o
+  // card não aparece para ninguém
+  if (up) up.style.display = (_isAdmGeral() && !ctcEhPedidos()) ? '' : 'none';
+  var ond = document.getElementById('ctc-onde-sobe');
+  if (ond) ond.innerHTML = ctcEhPedidos()
+    ? 'A base desta frente é atualizada em <strong>Controle de Pedidos › Montar base</strong>. '
+      + 'Ela é só daqui: o que o PATEC sobe não aparece nesta tela, e o contrário também não.'
+    : '';
   ctcInfo();
-  if (!_ctc.carregada) ctcCarregar().then(ctcInfo);
+  if (!ctcDoModulo()) ctcCarregar(true).then(ctcInfo);
   var c = document.getElementById('ctc-centro');
   if (c) try { c.focus(); } catch (e) {}
 }
@@ -61746,6 +61855,10 @@ const PERMS_SIDEBAR = {
   // virou tópico, logo abaixo dele. É a tela que CADA comprador abre
   // todo fim de expediente — escondida numa aba, ninguém achava.
   'fechamento-pedidos': { icon:'🔒', label:'Fechamento do dia',    mod:'EXECUÇÃO', soPedidos:true },
+  // 01/12: o mesmo tópico do PATEC, com a base desta frente. A tela é a
+  // mesma (PAGINA_ALIAS manda as duas para p-patec-cspn); o upload fica
+  // em Controle de Pedidos › Montar base.
+  'patec-cspn-pedidos': { icon:'📇', label:'PATEC / CSPN',          mod:'EXECUÇÃO', soPedidos:true },
   // 15/11: Jornada e ADM próprios das três frentes com base própria.
   // jornadaFrentes é o que faz esses dois aparecerem apesar das regras
   // de soPedidos/soFrente — e só nessas três.
