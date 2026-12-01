@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '01/12 19:30';
+var GTO_BUILD = '01/12 20:15';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -31496,7 +31496,40 @@ function mdEntraNaDistribuicao(it, dia){
   var ef = mdEfeitoEmitir(it);
   if (ef === 'fora' || ef === 'retido') return false;
   if (MD_PRECISA_APTO.indexOf(it.statusChave) !== -1) return mdAptoPedido(it, dia).apto;
+  // 01/12 — "os itens que já foram negociados não devem sair na
+  // distribuição de amanhã".
+  //
+  // O MAPA continua trazendo o item como Negociar Preço (ou acima do
+  // limite DPV) no dia seguinte: o status do arquivo só muda quando o
+  // processo anda lá na ponta. Quem sabe que a negociação foi feita é o
+  // dash — a data que o comprador digitou. Sem esta linha, o item era
+  // repartido de novo como negociação no dia seguinte, e alguém ia
+  // negociar o que já estava negociado.
+  //
+  // Ele não some: fica FORA da distribuição pelos 2 dias úteis e volta
+  // sozinho, como Emitir Pedido, quando a data madura (mdPromoverNegociados).
+  if (MD_VIRA_EMITIR.indexOf(it.statusChave) !== -1) {
+    var an = mdAptoPedido(it, dia);
+    if (an.dataNeg && !an.apto) return false;
+  }
   return true;
+}
+
+// Quantos itens de negociação estão de molho: já negociados, esperando
+// os 2 dias úteis para voltar como Emitir Pedido. É o número que
+// explica a diferença entre o que o MAPA traz e o que foi repartido.
+function mdContaNegEsperando(dia){
+  var r = { total:0, porStatus:{}, liberaEm:{} };
+  MD_VIRA_EMITIR.forEach(function(c){ r.porStatus[c] = 0; });
+  ((_mdBase && _mdBase.itens) || []).forEach(function(it){
+    if (MD_VIRA_EMITIR.indexOf(it.statusChave) === -1) return;
+    var a = mdAptoPedido(it, dia);
+    if (!a.dataNeg || a.apto) return;
+    r.total++;
+    r.porStatus[it.statusChave] = (r.porStatus[it.statusChave] || 0) + 1;
+    if (a.libera) r.liberaEm[a.libera] = (r.liberaEm[a.libera] || 0) + 1;
+  });
+  return r;
 }
 
 // Quantos de cada status de PATEC estão aptos hoje, e quantos esperam.
@@ -33501,6 +33534,13 @@ async function mdDistribuir(){
         + ((_ap.patec.semData + _ap.patecman.semData)
            ? ' — ' + cpNum(_ap.patec.semData + _ap.patecman.semData) + ' deles sem data de negociação'
            : '') + '.</div>' : '')
+    + (function(){
+        var ne = mdContaNegEsperando(_diaDist);
+        if (!ne.total) return '';
+        return '<div style="font-size:11px;color:var(--am);margin-top:4px">🤝 '
+          + cpNum(ne.total) + ' item(ns) de negociação ficaram de fora por JÁ terem data '
+          + 'lançada — eles voltam como Emitir Pedido depois dos 2 dias úteis.</div>';
+      })()
     + mdAvisoGravacao(_okGrav2);
 }
 
@@ -33580,6 +33620,17 @@ function mdRenderResumo(){
           + 'de fora da relação.</div>'
         : '');
 
+  var _negEsp = mdContaNegEsperando(mdDataSel());
+  if (_negEsp.total) {
+    h += '<div style="font-size:10.5px;color:var(--tx2);margin-top:6px;line-height:1.6">'
+      + '🤝 <strong>' + cpNum(_negEsp.total) + '</strong> item(ns) de negociação já têm data '
+      + 'lançada e por isso NÃO entram na distribuição de hoje — eles esperam os 2 dias úteis '
+      + 'e voltam sozinhos como <strong>Emitir Pedido</strong>'
+      + (Object.keys(_negEsp.liberaEm).length
+          ? ' (o primeiro lote em ' + cpDataBR(Object.keys(_negEsp.liberaEm).sort()[0]) + ')'
+          : '') + '.</div>';
+  }
+
   h += '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:.75rem;margin-top:.9rem">';
   // este resumo é do MAPA do dia: rejeitado e reap têm fonte própria e
   // cada um já tem o resumo dele, então apareceriam aqui zerados
@@ -33587,6 +33638,11 @@ function mdRenderResumo(){
     var n = b.porStatus[x.chave] || 0;
     var sub = cpPctTxt(cpPct(n, b.total)) + ' do total';
     var ap = aptos[x.chave];
+    if (MD_VIRA_EMITIR.indexOf(x.chave) !== -1 && (_negEsp.porStatus[x.chave] || 0)) {
+      sub = '<strong style="color:var(--vd)">' + cpNum(n - _negEsp.porStatus[x.chave])
+          + ' para distribuir</strong> · ' + cpNum(_negEsp.porStatus[x.chave])
+          + ' já negociado(s), de molho pelos 2 dias';
+    }
     if (ap && ap.total) {
       sub = '<strong style="color:' + (ap.aptos ? 'var(--vd)' : 'var(--am)') + '">'
           + cpNum(ap.aptos) + ' apto(s) hoje</strong> · ' + cpNum(ap.total - ap.aptos)
@@ -33599,9 +33655,12 @@ function mdRenderResumo(){
   });
   var _espera = (aptos.patec.total - aptos.patec.aptos)
               + (aptos.patecman.total - aptos.patecman.aptos);
-  h += card('TOTAL PARA A EQUIPE', cpNum(b.total - _espera),
-        _espera ? 'de ' + cpNum(b.total) + ' · ' + cpNum(_espera) + ' de PATEC ainda não aptos'
-                : 'de ' + cpNum(b.lidas) + ' linhas do MAPA');
+  var _fora = _espera + _negEsp.total;
+  h += card('TOTAL PARA A EQUIPE', cpNum(b.total - _fora),
+        _fora ? 'de ' + cpNum(b.total)
+                + (_espera ? ' · ' + cpNum(_espera) + ' de PATEC ainda não aptos' : '')
+                + (_negEsp.total ? ' · ' + cpNum(_negEsp.total) + ' já negociados' : '')
+              : 'de ' + cpNum(b.lidas) + ' linhas do MAPA');
   h += '</div>';
 
   var alto = b.itens.filter(function(i){ return i.slaAlto; }).length;
