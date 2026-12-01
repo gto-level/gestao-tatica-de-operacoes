@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '01/12 08:30';
+var GTO_BUILD = '01/12 09:05';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -1330,6 +1330,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--azm);box
         <button class="stab" id="jadm-tab-ferias" onclick="jadmTab('ferias',this)">🌴 Férias</button>
         <button class="stab" id="jadm-tab-folgas" onclick="jadmTab('folgas',this)">🏖 Folgas</button>
         <button class="stab" id="jadm-tab-banco" onclick="jadmTab('banco',this)">⏰ Banco de Horas</button>
+        <button class="stab" id="jadm-tab-fechamento" onclick="jadmTab('fechamento',this)">📝 Dados do Fechamento</button>
       </div>
       <div id="jadm-corpo"></div>
     </div>
@@ -2751,7 +2752,6 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--azm);box
         <button class="stab" onclick="setAdmTab('rt-producao',this)">📡 Produção Tempo Real</button>
         <button class="stab" id="adm-nav-controle-equipes-btn" onclick="setAdmTab('controle-equipes',this)">🧭 Controle das Equipes</button>
         <button class="stab" onclick="setAdmTab('controle-pedidos',this)">📦 Controle de Pedidos</button>
-        <button class="stab" id="adm-nav-fechamento-dados-btn" onclick="setAdmTab('fechamento-dados',this)">📝 Dados do Fechamento</button>
         <button class="stab" onclick="setAdmTab('metas',this)">🎯 Metas e Gap</button>
         <button class="stab" onclick="setAdmTab('meta-gap',this)">📌 Meta & Gap (Topbar)</button>
         <button class="stab" onclick="setAdmTab('senhas',this)">🔑 Senhas</button>
@@ -2778,29 +2778,6 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--azm);box
         <button class="stab" onclick="setAdmTab('q18-upload',this)">🚫 Q18</button>
         <button class="stab" onclick="setAdmTab('gestao-prod',this)">✏️ Gestão de Produção</button>
         <button class="stab" onclick="setAdmTab('feriados',this);feriadosRender()">📆 Feriados</button>
-      </div>
-
-      <!-- ── DADOS DO FECHAMENTO — o fechamento do dia dos PEDIDOS,
-           visto por quem administra a frente. Só leitura: mostra o que
-           cada pessoa assinou na própria tela. ── -->
-      <div id="adm-fechamento-dados" class="adm-tab" style="display:none">
-        <div class="cd" style="margin-bottom:.75rem;border-top:3px solid var(--azm)">
-          <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
-            <div>
-              <div class="cd-t" style="margin-bottom:2px">📝 Dados do Fechamento</div>
-              <div style="font-size:11px;color:var(--tx2);max-width:640px">O fechamento do dia da
-                equipe de pedidos: quem bateu a meta, quem não bateu, com o card que a pessoa
-                marcou e o comentário que ela escreveu. Os números são os mesmos da tela dela.</div>
-            </div>
-            <div style="margin-left:auto;display:flex;gap:8px;align-items:center">
-              <input type="date" id="fdc-data" onchange="fdcCarregar()"
-                style="font-size:12px;padding:5px 10px;border:1.5px solid var(--brd);border-radius:7px">
-              <button class="btn btn-s" style="font-size:11px" onclick="fdcCarregar()">↻ Atualizar</button>
-              <button class="btn btn-g" style="font-size:11px" onclick="fdcExportar()">📥 Exportar Excel</button>
-            </div>
-          </div>
-        </div>
-        <div id="fdc-corpo"></div>
       </div>
 
       <!-- ── FERIADOS E PONTOS FACULTATIVOS ── -->
@@ -13729,14 +13706,7 @@ function setAdmTab(id,btn){
     alert('Esse recurso é exclusivo do FAST.');
     return;
   }
-  // Dados do Fechamento é do fechamento do dia dos PEDIDOS, que é do
-  // ADLV — no FAST a aba nem abre.
-  if(id==='fechamento-dados' && _moduloAtivo==='fast'){
-    alert('O fechamento do dia dos pedidos é do ADLV.');
-    return;
-  }
   if(id==='ciclos') setTimeout(()=>{cicloCarregarAtivo().then(initCicloADM);},50);
-  if(id==='fechamento-dados') setTimeout(fdcAbrir,50);
   if(id==='direcionamento') setTimeout(dirAbrir,50);
   if(id==='redistribuir') setTimeout(rdsAbrir,50);
   if(id==='dados-consulta') setTimeout(dcAbrir,50);
@@ -16116,7 +16086,7 @@ function jorRender(){
 // ── O ADM da frente: onde a jornada é preenchida ────────────────
 function jadmTab(qual, btn){
   _jadmTab = qual;
-  ['equipe','ferias','folgas','banco'].forEach(function(k){
+  ['equipe','ferias','folgas','banco','fechamento'].forEach(function(k){
     var b = document.getElementById('jadm-tab-' + k);
     if (b) b.className = 'stab' + (k === qual ? ' active' : '');
   });
@@ -16216,8 +16186,14 @@ function jadmRender(){
     + '<span>⚙️ ADM da frente — jornada</span>'
     + '<span id="jadm-status" style="font-size:11px;min-height:14px"></span></div>'
     + '<div style="font-size:11px;color:var(--tx2);line-height:1.7">'
-    + 'O que você preencher aqui aparece no tópico <strong>Gestão de Jornada</strong> desta '
-    + 'frente. É uma base por frente: o PATEC não enxerga isto, e isto não enxerga o PATEC.'
+    + (_jadmTab === 'fechamento'
+        // a aba do fechamento não preenche jornada nenhuma: dizer que
+        // preenche levaria a procurar esses nomes na Gestão de Jornada
+        ? 'Nesta aba não se preenche nada: ela mostra o <strong>fechamento do dia</strong> que '
+          + 'cada comprador assinou. As outras abas alimentam o tópico <strong>Gestão de '
+          + 'Jornada</strong> desta frente.'
+        : 'O que você preencher aqui aparece no tópico <strong>Gestão de Jornada</strong> desta '
+          + 'frente. É uma base por frente: o PATEC não enxerga isto, e isto não enxerga o PATEC.')
     + '</div></div>';
 
   if (_jadmTab === 'equipe') {
@@ -16362,7 +16338,42 @@ function jadmRender(){
     }
     h += '</div>';
   }
+
+  // 01/12 — "o fechamento do dia, com as justificativas, preciso que
+  // seja colocada dentro do ADM da frente. Dentro deste tópico preciso
+  // que seja criada uma aba chamada dados do fechamento."
+  //
+  // Aqui vai só a moldura: a data, os botões e o lugar da lista. Quem
+  // enche é fdcCarregar, logo abaixo, porque ele precisa ler a medição
+  // e o dia gravado — e jadmRender é síncrono.
+  if (_jadmTab === 'fechamento') {
+    h += '<div class="cd" style="margin-bottom:.75rem">'
+      + '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">'
+      +   '<div><div class="cd-t" style="margin-bottom:2px">📝 Dados do Fechamento</div>'
+      +   '<div style="font-size:11px;color:var(--tx2);line-height:1.7;max-width:620px">'
+      +   'O fechamento do dia da equipe de pedidos: quem bateu a meta, quem não bateu, com o '
+      +   'card que a pessoa marcou e o comentário que ela escreveu. Os números são os mesmos '
+      +   'da tela dela — esta aba só lê.</div></div>'
+      +   '<div style="margin-left:auto;display:flex;gap:8px;align-items:center">'
+      +     '<input type="date" id="fdc-data" onchange="fdcCarregar()"'
+      +       ' style="font-size:12px;padding:5px 10px;border:1.5px solid var(--brd);'
+      +       'border-radius:7px">'
+      +     '<button class="btn btn-s" style="font-size:11px" onclick="fdcCarregar()">↻ Atualizar</button>'
+      +     '<button class="btn btn-g" style="font-size:11px" onclick="fdcExportar()">📥 Exportar Excel</button>'
+      +   '</div>'
+      + '</div></div>'
+      + '<div id="fdc-corpo"></div>';
+  }
+
   box.innerHTML = h;
+
+  if (_jadmTab === 'fechamento') {
+    var dt = document.getElementById('fdc-data');
+    if (dt && !dt.value) dt.value = (_fdcDados && _fdcDados.data) || cpHojeISO();
+    // já li este dia nesta sessão: redesenho, sem ir ao Firebase de novo
+    if (_fdcDados && dt && _fdcDados.data === dt.value) fdcRender();
+    else setTimeout(fdcCarregar, 30);
+  }
 }
 
 // ══ GESTÃO DE JORNADA UNIFICADA — tópico do PCP do ADLV ═════════
@@ -62067,9 +62078,7 @@ function _entrarNoApp(){
   // gov-nav-xgl-btn saiu desta lista: o botão da aba fica sempre
   // escondido (a navegação é pelo card do painel) e o ajuste por
   // módulo estava reacendendo ele no ADLV.
-  // 01/12: "Dados do Fechamento" entrou nesta lista — é o fechamento do
-  // dia dos PEDIDOS, que só existe no ADLV.
-  ['adm-nav-email-teste-btn','adm-nav-apresentacao-btn','adm-nav-apresentacao1-btn','adm-nav-fechamento-dados-btn','pc-nav-fluxo-btn','acao-btn-xgl','acao-btn-validacao-thiago'].forEach(id=>{
+  ['adm-nav-email-teste-btn','adm-nav-apresentacao-btn','adm-nav-apresentacao1-btn','pc-nav-fluxo-btn','acao-btn-xgl','acao-btn-validacao-thiago'].forEach(id=>{
     const btnAdlv = document.getElementById(id);
     if(btnAdlv) btnAdlv.style.display = (_moduloAtivo==='fast') ? 'none' : '';
   });
