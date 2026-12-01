@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '01/12 17:55';
+var GTO_BUILD = '01/12 18:40';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -32109,8 +32109,30 @@ function mdxFeitoDe(chaves){
 // As linhas de uma aba de controle: o que foi distribuído mais o que
 // ficou na fila. A fila entra marcada, em vez de sumir da planilha —
 // senão o Excel não fecha com o total do dia.
+// O MAPA em memória por RC|SEQ. É a rede de segurança das colunas
+// novas: uma distribuição gravada ANTES de 01/12 não tem texto breve
+// nem fornecedor no documento, e sem isto o Excel sairia vazio até o
+// André distribuir de novo.
+// o valor do item; se ele não veio na distribuição guardada, o da
+// linha do MAPA com a mesma RC e item
+function _mdxCampo(i, campo, doMapa){
+  var v = i[campo];
+  if (v !== undefined && v !== null && String(v) !== '') return v;
+  var m = doMapa[String(i.rc).trim() + '|' + String(i.seq).trim()];
+  return (m && m[campo] != null) ? m[campo] : '';
+}
+
+function _mdxDoMapa(){
+  var ix = {};
+  ((_mdBase && _mdBase.itens) || []).forEach(function(i){
+    if (!i.rc) return;
+    ix[String(i.rc).trim() + '|' + String(i.seq).trim()] = i;
+  });
+  return ix;
+}
+
 function mdxLinhasCtrl(chaves){
-  var feitoDe = mdxFeitoDe(chaves), fora = [];
+  var feitoDe = mdxFeitoDe(chaves), fora = [], doMapa = _mdxDoMapa();
   var pega = function(i, nome){
     if (chaves.indexOf(i.statusChave) === -1) return;
     fora.push({ nome:nome, rc:i.rc, seq:i.seq, statusChave:i.statusChave,
@@ -32119,9 +32141,10 @@ function mdxLinhasCtrl(chaves){
                 // 01/12 — o texto breve (coluna T do MAPA) e o centro
                 // alimentam as colunas novas do Abrir PATEC; o
                 // fornecedor (U e V), as da aba Negociar
-                texto:i.texto || '',
-                idSapForn:i.idSapForn || '', forn:i.forn || '',
-                posForn:i.posForn || '',
+                texto:_mdxCampo(i, 'texto', doMapa),
+                idSapForn:_mdxCampo(i, 'idSapForn', doMapa),
+                forn:_mdxCampo(i, 'forn', doMapa),
+                posForn:_mdxCampo(i, 'posForn', doMapa),
                 propostas:i.propostas === undefined ? '' : i.propostas });
   };
   var r = (_mdDist && _mdDist.res) || {};
@@ -33133,7 +33156,7 @@ async function mdSimAplicar(){
     daSimulacao: true, movimentos: nMov
   };
   mdRender();
-  await mdSalvarDia();
+  var _okGrav = await mdSalvarDia();
   await mdrRegistrarLotes(prep.itensReap, mdDataSel(), mdrDataLoteDaTela());
   if (_mr) mdrRenderResumo(_mr);
   _mdSim.aplicado = true;
@@ -33141,8 +33164,9 @@ async function mdSimAplicar(){
     + 'simulação: ' + cpNum(res.distribuidos) + ' itens entre '
     + res.lista.filter(function(p){ return p.n; }).length + ' comprador(es)'
     + (nMov ? ' · ' + nMov + ' remanejamento(s) seu(s)' : '')
-    + ' · ' + cpNum(res.fila.length) + ' na fila.</span>';
-  mdSimRender('✓ Gravado. O que está nesta tela é a distribuição do dia.');
+    + ' · ' + cpNum(res.fila.length) + ' na fila.</span>' + mdAvisoGravacao(_okGrav);
+  mdSimRender(_okGrav ? '✓ Gravado. O que está nesta tela é a distribuição do dia.'
+                      : '⚠ A gravação falhou — veja o recado acima.');
 }
 
 // O confronto com a Q18, dito na hora da distribuição — não só dentro
@@ -33387,7 +33411,7 @@ async function mdDistribuir(){
     res: res, geradoEm: new Date().toISOString(), geradoPor: cpQuem()
   };
   mdRender();
-  await mdSalvarDia();
+  var _okGrav2 = await mdSalvarDia();
   // o lote só passa a contar como "já rodou" depois de distribuído
   await mdrRegistrarLotes(itensReap, mdDataSel(), mdrDataLoteDaTela());
   if (temReap) mdrRenderResumo(_mdrBase);
@@ -33416,7 +33440,8 @@ async function mdDistribuir(){
         + 'pedido (negociação + 2 dias úteis)'
         + ((_ap.patec.semData + _ap.patecman.semData)
            ? ' — ' + cpNum(_ap.patec.semData + _ap.patecman.semData) + ' deles sem data de negociação'
-           : '') + '.</div>' : '');
+           : '') + '.</div>' : '')
+    + mdAvisoGravacao(_okGrav2);
 }
 
 // ── telas ─────────────────────────────────────────────────────────
@@ -33858,6 +33883,19 @@ async function mdSalvarDia(){
                // são colunas do relatório que o André passa para a equipe,
                // e sem elas aqui o Excel sairia vazio nos três campos
                itemOp:i.itemOp || '', centro:i.centro || '', propostas:i.propostas || '',
+               // 01/12 — texto breve (T) e fornecedor (U, V, Z) do MAPA.
+               // Sem gravar aqui, as colunas novas do Excel saíam VAZIAS
+               // sempre que a distribuição era relida da base: a tela
+               // tinha os dados, o documento guardado não. É o mesmo
+               // buraco do stbSalvar de 29/11.
+               //
+               // Cada campo vai só no status que o usa: o documento do
+               // dia já tem 480 KB e o teto do Firestore é 1 MB. Guardar
+               // os quatro em todos os 1.154 itens levava a 616 KB.
+               texto: (CTRL_PATEC.indexOf(i.statusChave) !== -1) ? (i.texto || '') : '',
+               idSapForn: (CTRL_NEG.indexOf(i.statusChave) !== -1) ? (i.idSapForn || '') : '',
+               forn:      (CTRL_NEG.indexOf(i.statusChave) !== -1) ? (i.forn || '') : '',
+               posForn:   (CTRL_NEG.indexOf(i.statusChave) !== -1) ? (i.posForn || '') : '',
                statusChave:i.statusChave, dia:+i.dia || 0, fluxo:i.fluxo, prazo:i.prazo,
                // ficou com quem já era dono, em vez de ser rateado
                mantido:!!i.mantido,
@@ -33889,7 +33927,22 @@ async function mdSalvarDia(){
     // o índice de donos é atualizado aqui, onde a informação nasce
     try { await gpGravarDono(d.res.lista, d.data); } catch (e2) { console.warn('dono:', e2); }
     return true;
-  } catch (e) { console.warn('mdSalvarDia:', e); return false; }
+  } catch (e) {
+    console.warn('mdSalvarDia:', e);
+    // o documento do dia cresce com o número de itens e o teto do
+    // Firestore é 1 MB. Quando ele recusa, a tela PRECISA dizer:
+    // antes ela anunciava "✓ Distribuição gravada" com a base vazia.
+    _mdSalvarErro = (e && e.message) ? e.message : 'a base recusou a gravação';
+    return false;
+  }
+}
+var _mdSalvarErro = '';
+// o recado de quando a gravação falhou — vazio quando deu certo
+function mdAvisoGravacao(ok){
+  if (ok) return '';
+  return '<div class="al al-v" style="font-size:12px;margin-top:8px">✗ <strong>A distribuição '
+    + 'NÃO foi gravada</strong> na base: ' + cpEsc(_mdSalvarErro || 'erro desconhecido')
+    + '. Ela vale só nesta tela — ao recarregar a página, some. Tente distribuir de novo.</div>';
 }
 
 // APAGAR A DISTRIBUIÇÃO DE UM DIA.
