@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '01/12 23:15';
+var GTO_BUILD = '02/12 00:05';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -54938,35 +54938,91 @@ function aagAbrir(){
 // As bases de CONSULTA — contatos do PATEC / CSPN e famílias — passam a
 // morar aqui, junto dos outros uploads. O bloco é MOVIDO da página do
 // tópico: mesma função de leitura, mesma gravação, mesmas chaves.
+// 01/12, depois de ver o primeiro desenho: "eu quero que ele fique no
+// formato da segunda foto, ao lado das outras planilhas" — cartão,
+// dentro da mesma grade, nos dois lugares que sobravam.
+//
+// O bloco grande continua existindo (é nele que as funções escrevem o
+// status e, na Consulta Família, o plano de gravação), só que escondido
+// embaixo da grade: ele aparece quando há algo para mostrar.
 var AAG_BASES_CONSULTA = [
-  { id:'ctc-card-upload', nome:'PATEC / CSPN', topico:'patec-cspn' },
-  { id:'cfm-card-upload', nome:'Consulta Família', topico:'consulta-familia' }
+  { id:'ctc-card-upload', chave:'contatos', nome:'PATEC / CSPN', ico:'📇',
+    sub:'contatos por centro', quando:'de tempo em tempo', input:'ctc-file',
+    aceita:'.csv,.xlsx,.xls,.xlsb', topico:'patec-cspn',
+    estado:function(){
+      var n = +(_ctc || {}).total || 0;
+      if (!n) return '';
+      return cpNum(n) + ' contatos<br>' + cpNum(Object.keys((_ctc || {}).porCentro || {}).length)
+             + ' centros';
+    } },
+  { id:'cfm-card-upload', chave:'familias', nome:'Consulta Família', ico:'🧬',
+    sub:'fornecedores por família', quando:'de tempo em tempo', input:'cfm-file',
+    aceita:'.csv,.xlsx,.xls,.xlsb', topico:'consulta-familia',
+    modelo:'cfmBaixarModelo',
+    estado:function(){
+      var f = Object.keys((_cfm || {}).fam || {}).length;
+      if (!f) return '';
+      return cpNum((_cfm || {}).familias || f) + ' famílias<br>'
+             + cpNum((_cfm || {}).total || 0) + ' linhas';
+    } }
 ];
+
+// o cartão de uma base de consulta, no mesmo molde dos outros nove
+function aagCartaoBase(b){
+  var est = '';
+  try { est = b.estado() || ''; } catch (e) { est = ''; }
+  var tem = !!est;
+  return '<div style="border:1.5px ' + (tem ? 'solid' : 'dashed') + ' var(--brd);'
+    + 'border-radius:11px;padding:.85rem .8rem;text-align:center;cursor:pointer;background:'
+    + (tem ? 'var(--vdc)' : 'var(--cin)') + '"'
+    + ' onclick="var e=document.getElementById(\'' + b.input + '\');if(e)e.click()"'
+    + ' ondragover="event.preventDefault()" ondrop="aagSoltarBase(event,\'' + b.chave + '\')">'
+    + '<div style="font-size:20px">' + b.ico + '</div>'
+    + '<div style="font-size:12.5px;font-weight:700;margin-top:3px">' + cpEsc(b.nome)
+    +   ' <span style="font-weight:500;color:var(--tx2)">(consulta)</span></div>'
+    + '<div style="font-size:10px;color:var(--tx2);margin-top:2px">' + cpEsc(b.sub) + '</div>'
+    + '<div style="font-size:9.5px;font-weight:700;margin-top:4px;color:var(--tx2)">🕗 '
+    +   cpEsc(b.quando) + '</div>'
+    + '<div style="font-size:10.5px;margin-top:6px;font-weight:600;color:'
+    +   (tem ? 'var(--vd)' : 'var(--tx2)') + '">'
+    +   (tem ? '✓ ' + est : 'arraste ou clique') + '</div>'
+    + (b.modelo
+        ? '<div style="margin-top:7px"><span onclick="event.stopPropagation();' + b.modelo + '(event)"'
+          + ' style="font-size:10px;font-weight:600;color:var(--azm);text-decoration:underline;'
+          + 'cursor:pointer">⬇ baixar modelo</span></div>'
+        : '')
+    + '</div>';
+}
+
+// arrastar o arquivo em cima do cartão entrega no mesmo leitor de sempre
+function aagSoltarBase(ev, chave){
+  ev.preventDefault();
+  var f = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
+  if (!f) return;
+  try {
+    if (chave === 'contatos') ctcUpload(f);
+    else if (chave === 'familias') cfmLerArquivo(f);
+  } catch (e) { console.warn('aagSoltarBase:', e); }
+}
+
+// o bloco grande só aparece quando tem o que mostrar
+function aagMostrarBase(id){
+  try {
+    var el = document.getElementById(id);
+    var dest = document.getElementById('aag-bases-consulta');
+    if (el && dest && el.parentNode === dest) el.style.display = 'block';
+  } catch (e) {}
+}
 function aagMontarBasesConsulta(){
   try {
     var destino = document.getElementById('aag-bases-consulta');
     if (!destino) return;
-    var adm = false;
-    try { adm = _isAdmGeral(); } catch (e) {}
-    var moveu = 0;
     AAG_BASES_CONSULTA.forEach(function(b){
       var el = document.getElementById(b.id);
       if (!el) return;
-      if (el.parentNode !== destino) destino.appendChild(el);
-      el.style.display = adm ? 'block' : 'none';
-      if (adm) moveu++;
+      // movido, não copiado: mesmo HTML, mesmos ids, mesmas funções
+      if (el.parentNode !== destino) { destino.appendChild(el); el.style.display = 'none'; }
     });
-    var tit = document.getElementById('aag-bases-titulo');
-    if (!moveu) { if (tit) tit.remove(); return; }
-    if (!tit) {
-      tit = document.createElement('div');
-      tit.id = 'aag-bases-titulo';
-      tit.style.cssText = 'font-size:12.5px;font-weight:700;color:var(--az);margin:0 0 .6rem';
-      tit.innerHTML = '🗄️ Bases de consulta <span style="font-weight:500;color:var(--tx2)">'
-        + '— não entram na montagem; alimentam os tópicos PATEC / CSPN e Consulta Família, '
-        + 'e ficam guardadas até você subir de novo</span>';
-      destino.insertBefore(tit, destino.firstChild);
-    }
   } catch (e) { console.warn('aagMontarBasesConsulta:', e); }
 }
 
@@ -55034,6 +55090,11 @@ function aagPintarUploads(){
         })()
       + '</div>';
   }).join('');
+  // as duas bases de consulta fecham a grade — só para quem atualiza
+  // base, que é a mesma regra de antes
+  var adm = false;
+  try { adm = _isAdmGeral(); } catch (e) {}
+  if (adm) box.innerHTML += AAG_BASES_CONSULTA.map(aagCartaoBase).join('');
   aagMontarBasesConsulta();
 }
 
@@ -60421,6 +60482,9 @@ function ctcIndexar(){
 function _ctcSt(html){
   var el = document.getElementById('ctc-upload-status');
   if (el) el.innerHTML = html;
+  // o bloco mora escondido embaixo da grade do Montar tudo: abre
+  // quando tem recado para dar
+  try { if (html) aagMostrarBase('ctc-card-upload'); } catch (e) {}
   // no módulo Pedidos o upload mora no card da Montar base: o recado
   // tem de aparecer lá também, senão some
   var el2 = document.getElementById('mb-st-contatos');
@@ -60570,6 +60634,12 @@ async function ctcRecarregar(){
   if (_ctcRes.termos.length) ctcBuscar();
 }
 
+// os cartões da grade mostram quantos contatos/famílias estão
+// guardados: depois de gravar, eles têm de se redesenhar
+function aagRepintarBases(){
+  try { if (document.getElementById('aag-uploads')) aagPintarUploads(); } catch (e) {}
+}
+
 function ctcInfo(){
   var el = document.getElementById('ctc-base-info');
   if (!el) return;
@@ -60586,6 +60656,7 @@ function ctcInfo(){
   } catch (e) {}
   el.textContent = _ctc.total + ' contatos · ' + q + ' centros'
     + (_ctc.arquivo ? ' · ' + _ctc.arquivo : '') + d;
+  aagRepintarBases();
 }
 
 
@@ -61283,6 +61354,7 @@ function cfmSelecionar(ac, sts){
 function cfmRenderPlano(){
   var el = document.getElementById('cfm-upload-plano');
   if (!el || !_cfmLido) return;
+  try { aagMostrarBase('cfm-card-upload'); } catch (e0) {}
   var ac = _cfmLido;
   var h = '<div style="border:1px solid var(--brd);border-radius:10px;padding:12px 14px;background:var(--bg)">'
     + '<div style="font-size:12.5px;font-weight:700;color:var(--az);margin-bottom:6px">'
@@ -61311,8 +61383,14 @@ function cfmRenderPlano(){
   el.innerHTML = h;
 }
 
-function _cfmSt(html){ var e = document.getElementById('cfm-upload-status'); if (e) e.innerHTML = html; }
-function _cfmPlano(html){ var e = document.getElementById('cfm-upload-plano'); if (e) e.innerHTML = html; }
+function _cfmSt(html){
+  var e = document.getElementById('cfm-upload-status'); if (e) e.innerHTML = html;
+  try { if (html) aagMostrarBase('cfm-card-upload'); } catch (e2) {}
+}
+function _cfmPlano(html){
+  var e = document.getElementById('cfm-upload-plano'); if (e) e.innerHTML = html;
+  try { if (html) aagMostrarBase('cfm-card-upload'); } catch (e2) {}
+}
 
 // ── gravação: índice pequeno + blocos por família ─────────────────
 async function cfmGravar(chave){
@@ -61865,6 +61943,7 @@ function cfmInfo(){
   el.textContent = cpNum(_cfm.familias || 0) + ' famílias · ' + cpNum(_cfm.total || 0)
     + ' linhas' + (_cfm.filtro ? ' (' + _cfm.filtro + ')' : '')
     + (_cfm.arquivo ? ' · ' + _cfm.arquivo : '') + d;
+  aagRepintarBases();
 }
 
 function cfmAbrirTopico(){
