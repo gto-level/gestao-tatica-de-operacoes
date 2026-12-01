@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '01/12 13:40';
+var GTO_BUILD = '01/12 15:10';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -3448,7 +3448,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--azm);box
             <div style="display:flex;gap:8px;margin-top:.9rem;flex-wrap:wrap">
               <button class="btn btn-p" onclick="mdDistribuir()">⚖ Distribuir entre a equipe</button>
               <button class="btn btn-s" onclick="mdSimular()">🔍 Simulação da distribuição</button>
-              <button class="btn btn-s" onclick="mdExportarDistribuicao()">⬇ Exportar MAPA distribuído</button>
+              <button class="btn btn-s" onclick="mdxExportarComContatos()">⬇ Exportar MAPA distribuído</button>
               <button class="btn btn-s" onclick="mdApagarDia()"
                 style="border-color:var(--vm);color:var(--vm)">🗑 Apagar a distribuição deste dia</button>
             </div>
@@ -3461,6 +3461,12 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--azm);box
               <strong>mesmo padrão do Excel de controle</strong> (Dia, Comprador, Atividade,
               SLA, RC, Item, Oportunidade, Item da OP, Centro, propostas válidas e Situação),
               já com o que ficou na fila marcado.
+              A aba <strong>Abrir PATEC</strong> leva mais quatro colunas no fim:
+              <strong>Texto breve</strong> (do MAPA) e, pelo <strong>centro</strong> do item,
+              a <strong>chave</strong>, o <strong>nome</strong> e a <strong>especialidade</strong>
+              de quem atende aquele centro como Distribuidor ou Analista de PATEC — a base é a do
+              tópico PATEC / CSPN. Mais de uma pessoa no centro: vão todas, separadas por
+              “|”, na mesma ordem nas três colunas.
             </div>
             <div style="font-size:10.5px;color:var(--tx2);margin-top:6px;line-height:1.6">
               A mesma oportunidade fica sempre com o mesmo comprador, nunca é dividida ·
@@ -32099,6 +32105,9 @@ function mdxLinhasCtrl(chaves){
     fora.push({ nome:nome, rc:i.rc, seq:i.seq, statusChave:i.statusChave,
                 dia:i.dia || 0, sla:i.sla || 0, feito:!!feitoDe(i),
                 op:i.op || '', itemOp:i.itemOp || '', centro:i.centro || '',
+                // 01/12 — o texto breve (coluna T do MAPA) e o centro
+                // alimentam as quatro colunas novas do Abrir PATEC
+                texto:i.texto || '',
                 propostas:i.propostas === undefined ? '' : i.propostas });
   };
   var r = (_mdDist && _mdDist.res) || {};
@@ -32115,18 +32124,59 @@ function mdxLinhasCtrl(chaves){
   return fora;
 }
 
+// ── AS QUATRO COLUNAS DO ABRIR PATEC (01/12) ─────────────────────
+// André: "para os cards abrir patec idêntico não e abrir patec grupo de
+// mercadoria obrigatória, ao fazer a distribuição, na planilha que a
+// gente exporta preciso quatro colunas: primeira texto breve, segunda
+// chave do PATEC, terceira nome, quarta especialidade."
+//
+// O texto breve é a coluna T do MAPA, do próprio item. As outras três
+// vêm do cruzamento do CENTRO do item (coluna AM do MAPA) com a
+// planilha do tópico PATEC / CSPN — chave, nome e especialidade de quem
+// atende aquele centro como Distribuidor ou Analista de PATEC.
+//
+// Mais de uma pessoa no centro: vão todas, separadas por " | ", na
+// MESMA ordem nas três colunas — a 1ª chave é do 1º nome e da 1ª
+// especialidade. É o que permite ao comprador escolher.
+var MDX_SEP_CONTATO = ' | ';
+function _mdxContatos(i){
+  try { return ctcPatecDoCentro(i.centro); } catch (e) { return []; }
+}
+function _mdxCampoContato(i, campo){
+  // base de contatos vazia não pode virar coluna em branco: em branco
+  // se confunde com "este centro não tem ninguém"
+  if (!_ctc || !(_ctc.itens || []).length) {
+    return campo === 'k' ? '(base de contatos não carregada)' : '';
+  }
+  var l = _mdxContatos(i);
+  if (!l.length) return '';
+  return l.map(function(c){ return String(c[campo] == null ? '' : c[campo]).trim(); })
+          .join(MDX_SEP_CONTATO);
+}
+var CTRL_EXCEL_COLS_PATEC = [
+  { t:'Texto breve',    wch:46, v:function(i){ return i.texto || ''; } },
+  { t:'Chave do PATEC', wch:22, v:function(i){ return _mdxCampoContato(i, 'k'); } },
+  { t:'Nome',           wch:42, v:function(i){ return _mdxCampoContato(i, 'n'); } },
+  { t:'Especialidade',  wch:34, v:function(i){ return _mdxCampoContato(i, 'e'); } }
+];
+
 // A planilha da aba, nas mesmas colunas do Excel de controle.
 function mdxAbaCtrl(chaves, base){
   var linhas = mdxLinhasCtrl(chaves);
-  var cab = CTRL_EXCEL_COLS.map(function(c){ return c.t; });
+  // só o Abrir PATEC leva as quatro colunas novas
+  var cols = (chaves === CTRL_PATEC)
+    ? CTRL_EXCEL_COLS.concat(CTRL_EXCEL_COLS_PATEC) : CTRL_EXCEL_COLS;
+  var cab = cols.map(function(c){ return c.t; });
   var aoa = [cab];
   linhas.forEach(function(i){
     var iso = _ctrlDiaData(base, i.dia);
     var ctx = { dataBR: iso ? cpDataBR(iso) : '' };
-    aoa.push(CTRL_EXCEL_COLS.map(function(c){ return c.v(i, ctx); }));
+    aoa.push(cols.map(function(c){ return c.v(i, ctx); }));
   });
   var ws = XLSX.utils.aoa_to_sheet(aoa);
-  ws['!cols'] = cab.map(function(c){ return { wch: Math.max(10, Math.min(30, c.length + 4)) }; });
+  ws['!cols'] = cols.map(function(c){
+    return { wch: c.wch || Math.max(10, Math.min(30, String(c.t).length + 4)) };
+  });
   ws['!autofilter'] = { ref: XLSX.utils.encode_range({
     s:{ r:0, c:0 }, e:{ r:Math.max(1, aoa.length) - 1, c:cab.length - 1 } }) };
   return { ws:ws, n:linhas.length, colunas:cab.length };
@@ -32310,6 +32360,15 @@ function mdxItens(grupo){
 
 function mdxDataDist(){
   return (_mdDist && _mdDist.data) ? _mdDist.data : mdDataSel();
+}
+
+// 01/12 — as colunas novas do Abrir PATEC leem a base de contatos
+// desta frente. Quem abre a tela direto e distribui pode não ter
+// passado pela Montar base, então ela é buscada aqui antes de exportar.
+async function mdxExportarComContatos(){
+  try { if (typeof ctcDoModulo === 'function' && !ctcDoModulo()) await ctcCarregar(true); }
+  catch (e) { console.warn('mdxExportarComContatos:', e); }
+  return mdExportarDistribuicao();
 }
 
 function mdExportarDistribuicao(){
@@ -59613,6 +59672,39 @@ function ctcCentroChave(v){
   var t = String(v == null ? '' : v).trim().replace(/\.0+$/, '');
   t = t.replace(/[^0-9A-Za-z]/g, '').toUpperCase();
   return t.replace(/^0+(?=.)/, '');
+}
+
+// Os contatos de PATEC de um centro: Distribuidor de PATEC e Analista
+// de PATEC, os dois tipos que ele nomeou. Entra na exportação da
+// distribuição das duas abas de Abrir PATEC.
+//
+// André, 01/12: "se o centro tiver tipo contato DISTRIBUIDOR PATEC e/ou
+// analista patec, precisa levar a informação da chave, nome e
+// especialidade... no caso de aparecer mais uma opção precisa levar
+// todas com a especialidade para que o comprador analise."
+//
+// Distribuidor primeiro, depois Analista, e dentro de cada um por nome:
+// a ordem tem de ser sempre a mesma para as três colunas casarem opção
+// a opção. Repetidos (a mesma pessoa duas vezes no mesmo centro) saem
+// uma vez só.
+function ctcPatecDoCentro(centro){
+  var c = ctcCentroChave(centro);
+  if (!c) return [];
+  var lista = ((_ctc.porCentro || {})[c] || []).filter(function(i){ return ctcEhPatec(i.t); });
+  var vistos = {}, out = [];
+  lista.forEach(function(i){
+    var ch = ctcNorm(i.k) + '|' + ctcNorm(i.n) + '|' + ctcNorm(i.e);
+    if (vistos[ch]) return;
+    vistos[ch] = 1;
+    out.push(i);
+  });
+  out.sort(function(a2, b2){
+    var pa = ctcNorm(a2.t).indexOf('DISTRIBUIDOR') !== -1 ? 0 : 1;
+    var pb = ctcNorm(b2.t).indexOf('DISTRIBUIDOR') !== -1 ? 0 : 1;
+    if (pa !== pb) return pa - pb;
+    return String(a2.n || '').localeCompare(String(b2.n || ''), 'pt-BR');
+  });
+  return out;
 }
 
 // ── o filtro de tipo, que é o coração do pedido ───────────────────
