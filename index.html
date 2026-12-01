@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '01/12 00:10';
+var GTO_BUILD = '01/12 08:30';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -2751,6 +2751,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--azm);box
         <button class="stab" onclick="setAdmTab('rt-producao',this)">📡 Produção Tempo Real</button>
         <button class="stab" id="adm-nav-controle-equipes-btn" onclick="setAdmTab('controle-equipes',this)">🧭 Controle das Equipes</button>
         <button class="stab" onclick="setAdmTab('controle-pedidos',this)">📦 Controle de Pedidos</button>
+        <button class="stab" id="adm-nav-fechamento-dados-btn" onclick="setAdmTab('fechamento-dados',this)">📝 Dados do Fechamento</button>
         <button class="stab" onclick="setAdmTab('metas',this)">🎯 Metas e Gap</button>
         <button class="stab" onclick="setAdmTab('meta-gap',this)">📌 Meta & Gap (Topbar)</button>
         <button class="stab" onclick="setAdmTab('senhas',this)">🔑 Senhas</button>
@@ -2777,6 +2778,29 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--azm);box
         <button class="stab" onclick="setAdmTab('q18-upload',this)">🚫 Q18</button>
         <button class="stab" onclick="setAdmTab('gestao-prod',this)">✏️ Gestão de Produção</button>
         <button class="stab" onclick="setAdmTab('feriados',this);feriadosRender()">📆 Feriados</button>
+      </div>
+
+      <!-- ── DADOS DO FECHAMENTO — o fechamento do dia dos PEDIDOS,
+           visto por quem administra a frente. Só leitura: mostra o que
+           cada pessoa assinou na própria tela. ── -->
+      <div id="adm-fechamento-dados" class="adm-tab" style="display:none">
+        <div class="cd" style="margin-bottom:.75rem;border-top:3px solid var(--azm)">
+          <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+            <div>
+              <div class="cd-t" style="margin-bottom:2px">📝 Dados do Fechamento</div>
+              <div style="font-size:11px;color:var(--tx2);max-width:640px">O fechamento do dia da
+                equipe de pedidos: quem bateu a meta, quem não bateu, com o card que a pessoa
+                marcou e o comentário que ela escreveu. Os números são os mesmos da tela dela.</div>
+            </div>
+            <div style="margin-left:auto;display:flex;gap:8px;align-items:center">
+              <input type="date" id="fdc-data" onchange="fdcCarregar()"
+                style="font-size:12px;padding:5px 10px;border:1.5px solid var(--brd);border-radius:7px">
+              <button class="btn btn-s" style="font-size:11px" onclick="fdcCarregar()">↻ Atualizar</button>
+              <button class="btn btn-g" style="font-size:11px" onclick="fdcExportar()">📥 Exportar Excel</button>
+            </div>
+          </div>
+        </div>
+        <div id="fdc-corpo"></div>
       </div>
 
       <!-- ── FERIADOS E PONTOS FACULTATIVOS ── -->
@@ -13705,7 +13729,14 @@ function setAdmTab(id,btn){
     alert('Esse recurso é exclusivo do FAST.');
     return;
   }
+  // Dados do Fechamento é do fechamento do dia dos PEDIDOS, que é do
+  // ADLV — no FAST a aba nem abre.
+  if(id==='fechamento-dados' && _moduloAtivo==='fast'){
+    alert('O fechamento do dia dos pedidos é do ADLV.');
+    return;
+  }
   if(id==='ciclos') setTimeout(()=>{cicloCarregarAtivo().then(initCicloADM);},50);
+  if(id==='fechamento-dados') setTimeout(fdcAbrir,50);
   if(id==='direcionamento') setTimeout(dirAbrir,50);
   if(id==='redistribuir') setTimeout(rdsAbrir,50);
   if(id==='dados-consulta') setTimeout(dcAbrir,50);
@@ -17702,6 +17733,238 @@ async function fdpFechar(){
   }
   await acpSalvarCampo(eu, 'fechado', { em:new Date().toISOString(), por:cpQuem() });
   await fdpRender();
+}
+
+// ════════════════════════════════════════════
+// DADOS DO FECHAMENTO — a aba do ADM
+//
+// André, 01/12: "o fechamento do dia, com as justificativas, preciso
+// que seja colocada dentro do ADM da frente. Dentro deste tópico
+// preciso que seja criada uma aba chamada dados do fechamento. Nele
+// coloque as justificativas do pessoal que não atingiu a meta e também
+// dados do pessoal que bateu a meta. A justificativa de quem não
+// atingiu precisa pôr o card que ele selecionou e também com os
+// comentários de 10 caracteres."
+//
+// A tela é só de leitura: ela mostra o que cada pessoa assinou no
+// próprio fechamento. Nada é recalculado por aqui — a régua é a mesma
+// fdpRegua da tela da pessoa, para o ADM não ter uma segunda conta do
+// mesmo dia.
+// ════════════════════════════════════════════
+var _fdcDados = null;
+
+function fdcDataSel(){
+  var el = document.getElementById('fdc-data');
+  return (el && el.value) ? el.value : cpHojeISO();
+}
+
+async function fdcAbrir(){
+  var el = document.getElementById('fdc-data');
+  if (el && !el.value) el.value = cpHojeISO();
+  await fdcCarregar();
+}
+
+async function fdcCarregar(){
+  var box = document.getElementById('fdc-corpo');
+  if (box) box.innerHTML = '<div style="font-size:12px;color:var(--tx2)">⏳ Lendo o fechamento do dia...</div>';
+  var data = fdcDataSel();
+  // as mesmas três coisas que a tela da pessoa precisa: a equipe, a
+  // medição e o dia gravado
+  try { await fdpEquipeCarregar(); } catch (e) {}
+  try {
+    if (!((_monConv || {}).conv || []).length && typeof monCarregarConversao === 'function')
+      await monCarregarConversao();
+  } catch (e) {}
+  try { await acpCarregar(data); } catch (e) {}
+  var r = null;
+  try { r = await acpAvaliar(data); } catch (e) { console.warn('fdcCarregar:', e); }
+  _fdcDados = fdcMontar(r, data);
+  fdcRender();
+}
+
+function fdcMontar(r, data){
+  var out = { data:data, temDist:!!(r && r.temDist), lidos:0,
+              bateram:[], faltaram:[], folga:[] };
+  (((r || {}).lista) || []).forEach(function(p){
+    var reg = fdpRegua(p, data);
+    var acha = function(k){ return reg.itens.filter(function(x){ return x.k === k; })[0] || null; };
+    var ped = acha('pedidos') || {}, abr = acha('abrir'), neg = acha('neg');
+    var o = {
+      nome: p.nome, folga: !!p.folga, local: p.local || '',
+      fechado: !!p.fechado, fechadoEm: p.fechadoEm || '',
+      bateu: !!reg.bateu,
+      emitidos: ped.feito || 0, meta: ped.meta || 0,
+      fonte: ped.fonte || '', memorizados: (reg.producao || {}).mem || 0,
+      abrirMeta: abr ? abr.meta : null, abrirFeito: abr ? abr.feito : null,
+      negMeta: neg ? neg.meta : null, negFeito: neg ? neg.feito : null,
+      motivo: p.motivoDia || '', comentario: p.detalheDia || '',
+      faltou: reg.falhas.map(function(x){ return x.rot; }).join(' e '),
+      comentarioOk: fdpDetalheValido(p.detalheDia),
+      motivoFora: !!(p.motivoDia && !FDP_MOTIVOS.some(function(m){ return m.t === p.motivoDia; }))
+    };
+    out.lidos++;
+    if (o.folga) out.folga.push(o);
+    else if (o.bateu) out.bateram.push(o);
+    else out.faltaram.push(o);
+  });
+  return out;
+}
+
+function _fdcFechou(o){
+  if (!o.fechado) return '<span style="color:var(--vm);font-weight:700">não fechou</span>';
+  var h = '';
+  try { h = new Date(o.fechadoEm).toLocaleTimeString('pt-BR', { hour:'2-digit', minute:'2-digit' }); }
+  catch (e) {}
+  return '<span style="color:var(--vd);font-weight:700">✓ fechou</span>'
+    + (h ? '<span style="color:var(--tx2)"> ' + h + '</span>' : '');
+}
+
+// o motivo é o card que a pessoa clicou; o comentário é o texto de 10
+// caracteres. Os dois juntos são a justificativa — mostrar um sem o
+// outro é meia informação.
+function _fdcJustificativa(o){
+  if (!o.motivo && !o.comentario) {
+    return '<span style="color:var(--vm);font-weight:700">sem justificativa</span>';
+  }
+  var ico = '';
+  FDP_MOTIVOS.forEach(function(m){ if (m.t === o.motivo) ico = m.ico; });
+  return '<div style="font-weight:700;color:var(--az)">'
+    + (ico ? ico + ' ' : '') + cpEsc(o.motivo || '— sem motivo —')
+    + (o.motivoFora ? '<span style="font-weight:600;color:var(--tx2);font-size:10px">'
+       + ' (opção que saiu da lista)</span>' : '')
+    + '</div>'
+    + '<div style="font-size:11px;color:var(--tx2);margin-top:2px;white-space:pre-wrap">'
+    + (o.comentario ? cpEsc(o.comentario) : '—')
+    + (o.comentario && !o.comentarioOk
+        ? ' <span style="color:var(--am);font-weight:700">⚠ menos de ' + FDP_COMENT_MIN
+          + ' caracteres</span>' : '')
+    + '</div>';
+}
+
+function _fdcTabela(linhas, tipo){
+  var cabJust = (tipo === 'faltaram')
+    ? '<th style="min-width:260px">Justificativa (card + comentário)</th>'
+    : '<th style="min-width:240px">Escreveu alguma coisa?</th>';
+  return '<div class="tw" style="max-height:420px"><table style="width:100%;font-size:12px">'
+    + '<thead><tr style="background:#f0f4f8">'
+    + '<th>Pessoa</th><th style="text-align:center">Emitidos</th>'
+    + '<th style="text-align:center">Meta</th>'
+    + (tipo === 'faltaram' ? '<th style="text-align:center">Faltou</th>' : '')
+    + '<th style="text-align:center">Abertura</th><th style="text-align:center">Negociação</th>'
+    + '<th>Local</th>' + cabJust + '<th>Fechamento</th>'
+    + '</tr></thead><tbody>'
+    + linhas.map(function(o){
+        var corP = o.emitidos >= o.meta ? 'color:var(--vd)' : 'color:var(--vm)';
+        return '<tr>'
+          + '<td style="font-weight:700">' + cpEsc(o.nome) + '</td>'
+          + '<td style="text-align:center;font-weight:800;' + corP + '" title="fonte: '
+          +   cpEsc(o.fonte) + (o.memorizados ? ' · ' + cpNum(o.memorizados) + ' memorizados' : '')
+          +   '">' + cpNum(o.emitidos) + '</td>'
+          + '<td style="text-align:center">' + cpNum(o.meta) + '</td>'
+          + (tipo === 'faltaram'
+              ? '<td style="text-align:center;font-size:11px;color:var(--vm)">'
+                + cpEsc(o.faltou || '—') + '</td>' : '')
+          + '<td style="text-align:center;font-size:11px">'
+          +   (o.abrirMeta === null ? '—' : cpNum(o.abrirFeito) + ' / ' + cpNum(o.abrirMeta)) + '</td>'
+          + '<td style="text-align:center;font-size:11px">'
+          +   (o.negMeta === null ? '—' : cpNum(o.negFeito) + ' / ' + cpNum(o.negMeta)) + '</td>'
+          + '<td style="font-size:11px">' + cpEsc(o.local || '—') + '</td>'
+          + '<td>' + (tipo === 'faltaram'
+              ? _fdcJustificativa(o)
+              : (o.motivo || o.comentario ? _fdcJustificativa(o)
+                 : '<span style="color:var(--tx2);font-size:11px">não precisava justificar</span>'))
+          + '</td>'
+          + '<td style="font-size:11px">' + _fdcFechou(o) + '</td>'
+          + '</tr>';
+      }).join('')
+    + '</tbody></table></div>';
+}
+
+function fdcRender(){
+  var box = document.getElementById('fdc-corpo');
+  if (!box) return;
+  var d = _fdcDados;
+  if (!d) { box.innerHTML = ''; return; }
+  if (!d.lidos) {
+    box.innerHTML = '<div class="cd" style="text-align:center;padding:2rem;color:var(--tx2);'
+      + 'font-size:13px">Nenhum comprador no dia ' + cpEsc(cpDataBR(d.data)) + '. '
+      + 'A equipe sai da distribuição do MAPA, em Controle de Pedidos.</div>';
+    return;
+  }
+  var semFech = d.bateram.concat(d.faltaram).filter(function(o){ return !o.fechado; }).length;
+  var semJust = d.faltaram.filter(function(o){ return !o.motivo || !o.comentarioOk; }).length;
+  var h = '<div class="kgrid" style="margin-bottom:1rem">'
+    + '<div class="kc"><div class="kn" style="color:var(--vd)">' + cpNum(d.bateram.length)
+    +   '</div><div class="kl">Bateram a meta</div></div>'
+    + '<div class="kc"><div class="kn" style="color:var(--vm)">' + cpNum(d.faltaram.length)
+    +   '</div><div class="kl">Não bateram</div></div>'
+    + '<div class="kc"><div class="kn" style="color:var(--am)">' + cpNum(semFech)
+    +   '</div><div class="kl">Ainda não fecharam</div></div>'
+    + '<div class="kc"><div class="kn" style="color:var(--am)">' + cpNum(semJust)
+    +   '</div><div class="kl">Justificativa incompleta</div></div>'
+    + '<div class="kc"><div class="kn" style="color:var(--tx2)">' + cpNum(d.folga.length)
+    +   '</div><div class="kl">Em folga</div></div>'
+    + '</div>';
+  if (!d.temDist) {
+    h += '<div class="al al-a" style="font-size:12px;margin-bottom:1rem">⚠ Este dia não tem '
+      + 'distribuição salva no Controle de Pedidos. Os emitidos saem da medição; abertura e '
+      + 'negociação aparecem só para quem recebeu demanda.</div>';
+  }
+
+  h += '<div class="cd" style="margin-bottom:1rem;border-top:3px solid var(--vm)">'
+    + '<div class="cd-t">❌ Não atingiram a meta — ' + cpNum(d.faltaram.length) + '</div>'
+    + '<div style="font-size:11px;color:var(--tx2);margin-bottom:.6rem">O card que a pessoa '
+    +   'marcou e o comentário que ela escreveu, do jeito que ela gravou.</div>'
+    + (d.faltaram.length
+        ? _fdcTabela(d.faltaram, 'faltaram')
+        : '<div style="font-size:12px;color:var(--vd);padding:.5rem 0">Todo mundo bateu a meta '
+          + 'neste dia.</div>')
+    + '</div>';
+
+  h += '<div class="cd" style="margin-bottom:1rem;border-top:3px solid var(--vd)">'
+    + '<div class="cd-t">✅ Bateram a meta — ' + cpNum(d.bateram.length) + '</div>'
+    + '<div style="font-size:11px;color:var(--tx2);margin-bottom:.6rem">Quem bateu fecha o dia '
+    +   'sem justificar; se escreveu algo mesmo assim, está aqui.</div>'
+    + (d.bateram.length
+        ? _fdcTabela(d.bateram, 'bateram')
+        : '<div style="font-size:12px;color:var(--tx2);padding:.5rem 0">Ninguém bateu a meta '
+          + 'neste dia.</div>')
+    + '</div>';
+
+  if (d.folga.length) {
+    h += '<div class="cd" style="border-top:3px solid var(--brd)">'
+      + '<div class="cd-t">🏖 Em folga — ' + cpNum(d.folga.length) + '</div>'
+      + '<div style="font-size:12px;color:var(--tx2)">'
+      + d.folga.map(function(o){ return cpEsc(o.nome); }).join(' · ')
+      + '</div></div>';
+  }
+  box.innerHTML = h;
+}
+
+function fdcExportar(){
+  var d = _fdcDados;
+  if (!d || !d.lidos) { alert('Nada para exportar neste dia.'); return; }
+  var cab = ['Data','Pessoa','Situação','Emitidos','Meta','Fonte do emitido','Memorizados',
+             'Faltou','Abertura feita','Abertura meta','Negociação feita','Negociação meta',
+             'Local','Motivo (card)','Comentário','Comentário com ' + FDP_COMENT_MIN
+             + '+ caracteres','Fechou','Fechou em'];
+  var linha = function(o, sit){
+    return [d.data, o.nome, sit, o.emitidos, o.meta, o.fonte, o.memorizados,
+            o.faltou || '', o.abrirFeito === null ? '' : o.abrirFeito,
+            o.abrirMeta === null ? '' : o.abrirMeta,
+            o.negFeito === null ? '' : o.negFeito, o.negMeta === null ? '' : o.negMeta,
+            o.local, o.motivo, o.comentario, o.comentarioOk ? 'Sim' : 'Não',
+            o.fechado ? 'Sim' : 'Não', o.fechadoEm || ''];
+  };
+  var aoa = [cab]
+    .concat(d.faltaram.map(function(o){ return linha(o, 'Não atingiu a meta'); }))
+    .concat(d.bateram.map(function(o){ return linha(o, 'Bateu a meta'); }))
+    .concat(d.folga.map(function(o){ return linha(o, 'Folga'); }));
+  var wb = XLSX.utils.book_new();
+  var ws = XLSX.utils.aoa_to_sheet(aoa);
+  ws['!cols'] = cab.map(function(k, i){ return { wch: (i === 14 ? 50 : Math.max(10, k.length + 4)) }; });
+  XLSX.utils.book_append_sheet(wb, ws, 'Fechamento');
+  XLSX.writeFile(wb, 'Dados_do_Fechamento_' + d.data + '.xlsx');
 }
 
 // O bloco do fechamento nasceu como sub-aba do Controle de Pedidos e
@@ -61804,7 +62067,9 @@ function _entrarNoApp(){
   // gov-nav-xgl-btn saiu desta lista: o botão da aba fica sempre
   // escondido (a navegação é pelo card do painel) e o ajuste por
   // módulo estava reacendendo ele no ADLV.
-  ['adm-nav-email-teste-btn','adm-nav-apresentacao-btn','adm-nav-apresentacao1-btn','pc-nav-fluxo-btn','acao-btn-xgl','acao-btn-validacao-thiago'].forEach(id=>{
+  // 01/12: "Dados do Fechamento" entrou nesta lista — é o fechamento do
+  // dia dos PEDIDOS, que só existe no ADLV.
+  ['adm-nav-email-teste-btn','adm-nav-apresentacao-btn','adm-nav-apresentacao1-btn','adm-nav-fechamento-dados-btn','pc-nav-fluxo-btn','acao-btn-xgl','acao-btn-validacao-thiago'].forEach(id=>{
     const btnAdlv = document.getElementById(id);
     if(btnAdlv) btnAdlv.style.display = (_moduloAtivo==='fast') ? 'none' : '';
   });
