@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '02/12 18:05';
+var GTO_BUILD = '02/12 20:05';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -15881,7 +15881,9 @@ function acpBlocoPessoa(p, r){
       })();
 
   // ── Abrir PATEC: o que ele declara ──
-  if (p.abrir.distribuidos) {
+  // 02/12 — a pessoa pode informar abertura em dia sem distribuição
+  // (demanda da semana). Se informou, aparece aqui.
+  if (p.abrir.distribuidos || p.abrir.declarou) {
     h += '<div style="font-size:11.5px;font-weight:700;margin:.2rem 0 .4rem">Abrir PATEC</div>'
       + '<div style="font-size:10.5px;color:var(--tx2);line-height:1.6;margin-bottom:.5rem">'
       + 'A abertura é automática e só aparece no MAPA do dia seguinte. Informe quantos você '
@@ -15897,9 +15899,12 @@ function acpBlocoPessoa(p, r){
       + '</tr></thead><tbody>';
     ACP_ABRIR.forEach(function(f){
       var pf = p.abrir.porFila[f] || { distribuidos:0, saiu:0, declarado:0 };
-      if (!pf.distribuidos) return;
+      if (!pf.distribuidos && !pf.declarou) return;
       h += '<tr><td>' + cpEsc(mdStatusNome(f)) + '</td>'
-        + '<td style="text-align:right;font-weight:700">' + cpNum(pf.distribuidos) + '</td>'
+        + '<td style="text-align:right;font-weight:700">'
+        +   (pf.distribuidos ? cpNum(pf.distribuidos)
+                             : '<span style="color:var(--tx2);font-weight:500">—</span>')
+        +   '</td>'
         + '<td style="text-align:right">'
         +   (podeEditar
               ? '<input type="number" min="0" step="1" value="'
@@ -15912,9 +15917,12 @@ function acpBlocoPessoa(p, r){
               : (pf.declarou ? cpNum(pf.declarado) : '—')) + '</td>'
         + '<td style="text-align:right;font-weight:700">' + cpNum(pf.saiu) + '</td>'
         + '<td style="font-size:10.5px;font-weight:700;color:'
-        +   (!pf.declarou ? 'var(--am)' : (pf.bate ? 'var(--vd)' : 'var(--vm)')) + '">'
-        +   (!pf.declarou ? 'falta informar' : (pf.bate ? 'de acordo' : 'não bate'))
-        +   (pf.declarou && !pf.bate
+        +   (!pf.distribuidos ? 'var(--tx2)'
+              : (!pf.declarou ? 'var(--am)' : (pf.bate ? 'var(--vd)' : 'var(--vm)'))) + '">'
+        +   (!pf.distribuidos
+              ? 'informado — sem distribuição hoje'
+              : (!pf.declarou ? 'falta informar' : (pf.bate ? 'de acordo' : 'não bate')))
+        +   (pf.distribuidos && pf.declarou && !pf.bate
                 ? '<span style="font-weight:500;color:var(--tx2)"> · diferença de '
                   + cpNum(Math.abs(pf.declarado - pf.saiu)) + '</span>' : '')
         + '</td></tr>';
@@ -17767,6 +17775,128 @@ function fdpProducaoDia(p, data){
            semMedicao:true };
 }
 
+// ── O QUE AINDA ESTÁ COM A PESSOA ───────────────────────────────
+// André, 02/12: "poderia colocar para essas duas (negociação e abrir
+// PATEC) os itens que ainda estão sem tratamento e um campo para ele
+// informar quantos ele fez... aí a pessoa também tem a noção de
+// quantos itens ela consegue fazer."
+//
+// É a MESMA conta do Controle de abertura de PATEC e do Controle de
+// negociação: monCombinadoDe. Item distribuído no período que ainda
+// não saiu dos status de abrir PATEC no MAPA de hoje, ou que ainda
+// não tem data de negociação lançada. Uma conta só para as três
+// telas — duas contas para a mesma pergunta já deu divergência antes.
+var FDP_ABERTO_DIAS = 60;
+var _fdpAberto = { carregado:false, buscando:false, erro:'', ini:'', fim:'',
+                   patec:null, neg:null, temMapa:false, mapaDe:'' };
+
+async function fdpAbertoCarregar(data){
+  var fim = data || acpDataSel();
+  if (_fdpAberto.buscando) return;
+  if (_fdpAberto.carregado && _fdpAberto.fim === fim) return;
+  _fdpAberto.buscando = true;
+  var d = new Date(fim + 'T12:00:00');
+  d.setDate(d.getDate() - FDP_ABERTO_DIAS);
+  var ini = d.toISOString().slice(0, 10);
+  try {
+    var c = await monCombinadoDe(ini, fim);
+    _fdpAberto = { carregado:true, buscando:false, ini:ini, fim:fim,
+                   erro: c ? '' : 'não consegui ler as distribuições do período',
+                   patec: c ? c.patec : null, neg: c ? c.neg : null,
+                   temMapa: !!(c && c.temMapa), mapaDe: c ? c.mapaDe : '' };
+  } catch (e) {
+    _fdpAberto = { carregado:true, buscando:false, ini:ini, fim:fim,
+                   erro:String((e && (e.message || e.code)) || e),
+                   patec:null, neg:null, temMapa:false, mapaDe:'' };
+  }
+}
+
+// O recorte da pessoa. O nome vem da distribuição, igual ao do resto
+// do fechamento; quando há mais de um parecido, não se escolhe no
+// chute — mostrar o aberto de outra pessoa seria pior do que não
+// mostrar nada.
+function fdpAbertoDe(qual, nome){
+  var c = _fdpAberto[qual];
+  if (!c) return null;
+  var nomes = (c.lista || []).map(function(x){ return x.nome; });
+  var n = cpAchaNome(nome, nomes);
+  if (!n) return { achou:false, parecidos:cpNomesParecidos(nome, nomes) };
+  var o = (c.lista || []).filter(function(x){ return x.nome === n; })[0]
+       || { recebido:0, feito:0, falta:0, vencido:0 };
+  var itens = (c.itens || []).filter(function(i){ return i.nome === n && !i.feito; })
+    .sort(function(a, b){
+      if (!!b.vencido !== !!a.vencido) return b.vencido ? 1 : -1;
+      return String(a.prazo || '').localeCompare(String(b.prazo || ''));
+    });
+  return { achou:true, nome:n, recebido:o.recebido, feito:o.feito,
+           falta:o.falta, vencido:o.vencido, itens:itens };
+}
+
+function fdpAbertoHtml(qual, nome){
+  if (_fdpAberto.buscando || !_fdpAberto.carregado)
+    return '<div style="font-size:11px;color:var(--tx2)">⏳ procurando o que ainda está '
+         + 'com você...</div>';
+  if (_fdpAberto.erro)
+    return '<div style="font-size:11px;color:var(--vm)">✗ não consegui montar a lista do '
+         + 'que está em aberto: ' + cpEsc(_fdpAberto.erro) + '</div>';
+  var r = fdpAbertoDe(qual, nome);
+  if (!r) return '';
+  if (!r.achou) {
+    return '<div style="font-size:11px;color:var(--am)">⚠ não consegui casar o seu nome ('
+      + cpEsc(nome) + ') com o das distribuições do período'
+      + (r.parecidos.length ? ' — lá existe <strong>'
+          + r.parecidos.map(function(x){ return cpEsc(x); }).join('</strong>, <strong>')
+          + '</strong>. Peça ao gestor para deixar o nome igual ao do cadastro.' : '.')
+      + '</div>';
+  }
+  var per = cpDataBR(_fdpAberto.ini) + ' a ' + cpDataBR(_fdpAberto.fim);
+  if (!r.falta) {
+    return '<div class="al al-ok" style="font-size:11.5px">✓ Você não tem nada em aberto — '
+      + cpNum(r.feito) + ' de ' + cpNum(r.recebido) + ' concluído(s) no período (' + per
+      + ').</div>';
+  }
+  var cap = 80, mostra = r.itens.slice(0, cap);
+  var h = '<div style="font-size:11.5px;margin-bottom:.5rem">'
+    + 'Você tem <strong style="color:var(--am);font-size:14px">' + cpNum(r.falta)
+    + '</strong> item(ns) <strong>sem tratamento</strong>'
+    + (r.vencido ? ' · <span style="color:var(--vm);font-weight:700">' + cpNum(r.vencido)
+                   + ' fora do prazo combinado</span>' : '')
+    + ' · ' + cpNum(r.feito) + ' de ' + cpNum(r.recebido) + ' já concluído(s)'
+    + '<div style="font-size:10.5px;color:var(--tx2);margin-top:3px">'
+    +   'Distribuídos de ' + per + '. É a mesma conta do Controle de '
+    +   (qual === 'patec' ? 'abertura de PATEC' : 'negociação') + '.'
+    +   (qual === 'patec'
+          ? (_fdpAberto.temMapa
+               ? ' Concluído = saiu dos status de abrir PATEC no MAPA de '
+                 + cpDataBR(_fdpAberto.mapaDe) + '.'
+               : ' <span style="color:var(--am)">Sem MAPA guardado, nada conta como '
+                 + 'concluído aqui.</span>')
+          : ' Concluído = já tem data de negociação lançada no card.')
+    + '</div></div>'
+    + '<div style="overflow:auto;max-height:260px"><table><thead><tr>'
+    +   '<th>RC</th><th>Item</th><th>Atividade</th>'
+    +   '<th style="text-align:center">Distribuído em</th>'
+    +   '<th style="text-align:center">Prazo</th><th>Situação</th>'
+    + '</tr></thead><tbody>';
+  mostra.forEach(function(i){
+    h += '<tr' + (i.vencido ? ' style="background:var(--vmc)"' : '') + '>'
+      + '<td style="font-weight:700;color:var(--az)">' + cpEsc(i.rc) + '</td>'
+      + '<td>' + cpEsc(i.seq) + '</td>'
+      + '<td style="font-size:10.5px">' + cpEsc(mdStatusNome(i.statusChave)) + '</td>'
+      + '<td style="text-align:center;font-size:10.5px">' + cpEsc(cpDataBR(i.data)) + '</td>'
+      + '<td style="text-align:center;font-size:10.5px">'
+      +   (i.prazo ? cpEsc(cpDataBR(i.prazo)) : '—') + '</td>'
+      + '<td style="font-size:10.5px;font-weight:700;color:'
+      +   (i.vencido ? 'var(--vm)' : 'var(--tx2)') + '">'
+      +   (i.vencido ? 'fora do prazo' : 'no prazo') + '</td></tr>';
+  });
+  h += '</tbody></table></div>'
+    + (r.itens.length > cap ? '<div style="font-size:10.5px;color:var(--tx2);margin-top:4px">'
+        + 'mostrando os ' + cpNum(cap) + ' mais urgentes de ' + cpNum(r.itens.length)
+        + '.</div>' : '');
+  return h;
+}
+
 // O que o dia cobra e o que a pessoa entregou — uma linha por cobrança.
 // A tela, a trava do fechamento e o texto da justificativa leem todos
 // daqui: três leituras do mesmo fato não podem divergir.
@@ -17797,15 +17927,33 @@ function fdpRegua(p, data){
             + 'memorizado não conta aqui' + (prod.mem ? ' (' + cpNum(prod.mem) + ' hoje)' : '')
             + ' · fonte: ' + prod.fonte }
   ];
-  if (metaAbr || decl !== null) itens.push({ k:'abrir', rot:'Abertura de PATEC',
-    meta:metaAbr, feito: decl === null ? 0 : decl, bateu:true, cobra:false,
-    nota: decl === null ? 'informe quantos você abriu — a conta é da semana'
-                        : 'contabilizada na semana, não no dia' });
-  if (p.neg.meta) itens.push({ k:'neg', rot:'Negociação', meta:p.neg.meta,
-    feito: (p.declaradoNeg === null || p.declaradoNeg === undefined)
-             ? p.neg.feito : Math.max(p.neg.feito, p.declaradoNeg),
-    bateu:true, cobra:false,
-    nota:'o que foi distribuído hoje · contabilizada na semana' });
+  // 02/12 — André: "negociação e abrir PATEC geralmente é distribuído
+  // uma vez só na semana e o pessoal vem fazendo durante a semana;
+  // do jeito que está o fechamento do dia, se eu não distribuir essas
+  // duas frentes o pessoal não consegue justificar. Preciso que abrir
+  // PATEC e negociação apareçam em TODOS os dias, sem depender de nova
+  // distribuição, pois eles podem já ter demanda de dias anteriores
+  // que precisam apenas informar."
+  //
+  // Então as duas linhas são fixas. Sem distribuição hoje a meta é 0 e
+  // nada é cobrado — o campo existe só para a pessoa informar o que fez
+  // do que já estava na mão. A conta continua sendo da SEMANA.
+  itens.push({ k:'abrir', rot:'Abertura de PATEC', meta:metaAbr,
+    feito: decl === null ? 0 : decl, bateu:true, cobra:false, semDist:!metaAbr,
+    nota: metaAbr
+      ? (decl === null ? 'informe quantos você abriu — a conta é da semana'
+                       : 'contabilizada na semana, não no dia')
+      : (decl === null ? 'sem distribuição hoje — informe se abriu algo que já estava com você'
+                       : 'informado de demanda dos dias anteriores · conta na semana') });
+  var _negFeito = (p.declaradoNeg === null || p.declaradoNeg === undefined)
+                    ? p.neg.feito : Math.max(p.neg.feito, p.declaradoNeg);
+  itens.push({ k:'neg', rot:'Negociação', meta:p.neg.meta, feito:_negFeito,
+    bateu:true, cobra:false, semDist:!p.neg.meta,
+    nota: p.neg.meta
+      ? 'o que foi distribuído hoje · contabilizada na semana'
+      : ((p.declaradoNeg === null || p.declaradoNeg === undefined)
+           ? 'sem distribuição hoje — informe se negociou algo que já estava com você'
+           : 'informado de demanda dos dias anteriores · conta na semana') });
   var falhas = itens.filter(function(x){ return x.cobra && !x.bateu; });
   return { itens:itens, bateu: !falhas.length, falhas:falhas,
            metaPedidos:metaPed, metaAbrir:metaAbr, producao:prod };
@@ -18652,6 +18800,12 @@ async function fdpRender(){
 
   var fechado = !!g.fechado;
   var reg = fdpRegua(p);
+  // o que ainda está com a pessoa nas duas frentes da semana: busca uma
+  // vez por dia aberto e redesenha, para a tela não ficar esperando
+  if (!g.folga && !_fdpAberto.buscando
+      && !(_fdpAberto.carregado && _fdpAberto.fim === data)) {
+    fdpAbertoCarregar(data).then(function(){ fdpRender(); });
+  }
 
   // ── a régua do dia: o que é cobrado e o que foi entregue ──
   // Antes a tela só mostrava a composição, e "falta justificar" chegava
@@ -18670,12 +18824,16 @@ async function fdpRender(){
     reg.itens.forEach(function(x){
       h += '<tr' + (x.bateu ? '' : ' style="background:var(--amc)"') + '>'
         + '<td style="font-weight:600">' + cpEsc(x.rot) + '</td>'
-        + '<td style="text-align:right;font-weight:700">' + cpNum(x.meta) + '</td>'
+        + '<td style="text-align:right;font-weight:700">'
+        +   (x.semDist ? '<span style="color:var(--tx2);font-weight:500">—</span>'
+                       : cpNum(x.meta)) + '</td>'
         + '<td style="text-align:right;font-weight:700;color:'
         +   (x.bateu ? 'var(--vd)' : 'var(--am)') + '">' + cpNum(x.feito) + '</td>'
-        + '<td>' + (x.bateu ? '<span class="pl pl-ok">bateu</span>'
-                            : '<span class="pl pl-w">faltou ' + cpNum(x.meta - x.feito)
-                              + '</span>') + '</td>'
+        + '<td>' + (x.semDist ? '<span class="pl" style="background:var(--cin);'
+                                + 'color:var(--tx2)">nada distribuído hoje</span>'
+                    : x.bateu ? '<span class="pl pl-ok">bateu</span>'
+                              : '<span class="pl pl-w">faltou ' + cpNum(x.meta - x.feito)
+                                + '</span>') + '</td>'
         + '<td style="font-size:10.5px;color:var(--tx2)">' + cpEsc(x.nota) + '</td></tr>';
     });
     h += '</tbody></table></div></div>';
@@ -18713,47 +18871,71 @@ async function fdpRender(){
 
   if (!g.folga) {
     // ── Abrir PATEC: quantos abriu ──
-    if (p.abrir.distribuidos) {
+    // 02/12 — aparece TODO dia, com ou sem distribuição: essas duas
+    // frentes são distribuídas uma vez na semana e trabalhadas ao longo
+    // dela. Sem distribuição hoje o campo não é obrigatório — é só o
+    // lugar de informar o que já estava na mão.
+    {
+      var _semAbr = !p.abrir.distribuidos;
       h += '<div class="cd"><div class="cd-t" style="margin-bottom:.5rem">'
         + '📂 Abrir PATEC — quantos você abriu?</div>'
         + '<div style="font-size:11px;color:var(--tx2);line-height:1.7;margin-bottom:.6rem">'
-        + 'A abertura só aparece no MAPA de amanhã. Informe o número de hoje; amanhã a tela '
-        + 'compara com o que o MAPA mostrar.</div>'
-        + '<div style="display:flex;gap:14px;flex-wrap:wrap">';
+        + (_semAbr
+            ? 'Hoje não houve distribuição de abertura. Se você abriu PATEC de demanda dos '
+              + 'dias anteriores, informe aqui — <strong>não é obrigatório</strong>, e o que '
+              + 'você informar entra na conta da semana.'
+            : 'A abertura só aparece no MAPA de amanhã. Informe o número de hoje; amanhã a '
+              + 'tela compara com o que o MAPA mostrar.')
+        + '</div>'
+        + fdpAbertoHtml('patec', p.nome)
+        + '<div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:.7rem">';
       ACP_ABRIR.forEach(function(f){
         var pf = p.abrir.porFila[f] || { distribuidos:0, declarado:0, declarou:false };
-        if (!pf.distribuidos) return;
         h += '<div><label style="display:block;font-size:10px;color:var(--tx2);font-weight:700;'
           + 'margin-bottom:4px">' + cpEsc(mdStatusNome(f).toUpperCase()) + ' · '
-          + cpNum(pf.distribuidos) + ' distribuídos</label>'
+          + (pf.distribuidos ? cpNum(pf.distribuidos) + ' distribuídos'
+                             : 'sem distribuição hoje') + '</label>'
           + '<input type="number" min="0" step="1" value="'
           +   (pf.declarou ? cpEsc(String(pf.declarado)) : '') + '" placeholder="quantos abriu"'
           +   (fechado ? ' disabled' : '')
           +   ' onchange="acpSalvarDeclarado(\'' + cpEsc(p.nome) + '\', \'' + f
           +   '\', this.value).then(fdpRender)"'
           +   ' style="width:150px;font-size:13px;padding:7px 10px;border:1.5px solid '
-          +   (pf.declarou ? 'var(--vd)' : 'var(--vm)') + ';border-radius:7px;font-weight:600">'
+          +   (pf.declarou ? 'var(--vd)' : (pf.distribuidos ? 'var(--vm)' : 'var(--brd)'))
+          +   ';border-radius:7px;font-weight:600">'
           + '</div>';
       });
       h += '</div></div>';
     }
 
     // ── Negociação: quantas fez ──
-    if (p.neg.meta) {
+    {
       var dn = g.declaradoNeg;
+      var _semNeg = !p.neg.meta;
       h += '<div class="cd"><div class="cd-t" style="margin-bottom:.5rem">'
         + '💬 Negociação — quantas você fez?</div>'
         + '<div style="font-size:11px;color:var(--tx2);line-height:1.7;margin-bottom:.6rem">'
-        + 'Foram <strong>' + cpNum(p.neg.meta) + '</strong> distribuídas para você. Pela data '
-        + 'lançada no dash, o sistema conta <strong>' + cpNum(p.neg.feito) + '</strong>.</div>'
+        + (_semNeg
+            ? 'Hoje não houve distribuição de negociação. Se você negociou algo que já estava '
+              + 'com você, informe aqui — <strong>não é obrigatório</strong>, e o que você '
+              + 'informar entra na conta da semana.'
+              + (p.neg.feito ? ' Pela data lançada no dash, o sistema conta <strong>'
+                               + cpNum(p.neg.feito) + '</strong> hoje.' : '')
+            : 'Foram <strong>' + cpNum(p.neg.meta) + '</strong> distribuídas para você. Pela '
+              + 'data lançada no dash, o sistema conta <strong>' + cpNum(p.neg.feito)
+              + '</strong>.')
+        + '</div>'
+        + fdpAbertoHtml('neg', p.nome)
+        + '<div style="height:.7rem"></div>'
         + '<input type="number" min="0" step="1" value="'
         +   (dn === undefined || dn === null ? '' : cpEsc(String(dn))) + '"'
         +   ' placeholder="quantas você fez"' + (fechado ? ' disabled' : '')
         +   ' onchange="fdpDeclararNeg(this.value)"'
         +   ' style="width:170px;font-size:13px;padding:7px 10px;border:1.5px solid '
-        +   ((dn === undefined || dn === null) ? 'var(--vm)' : 'var(--vd)')
+        +   ((dn === undefined || dn === null) ? (_semNeg ? 'var(--brd)' : 'var(--vm)')
+                                               : 'var(--vd)')
         +   ';border-radius:7px;font-weight:600">'
-        + ((dn !== undefined && dn !== null && +dn !== p.neg.feito)
+        + ((dn !== undefined && dn !== null && +dn !== p.neg.feito && !_semNeg)
             ? '<div style="font-size:11px;color:var(--am);margin-top:6px">⚠ Você informou '
               + cpNum(dn) + ' e o dash conta ' + cpNum(p.neg.feito) + '. Se fez mais do que o '
               + 'dash vê, falta lançar a data de negociação no card.</div>' : '')
