@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '02/12 00:05';
+var GTO_BUILD = '02/12 10:30';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -21072,6 +21072,9 @@ function stbConclusao(k, valor){
   i.marcado = stbEhDup(v);
   stbRender();
   stbSalvar();
+  // 02/12 — concluiu PATEC aqui, entra no card Status B - Tratativa
+  // PATEC; desfez, sai de lá (se ainda não tiver tratativa própria)
+  sbpAposStatusB();
 }
 
 // Marcar age no que está à vista: com o filtro de uma pessoa ligado,
@@ -21089,6 +21092,7 @@ function stbMarcarTodos(valor){
   });
   stbRender();
   stbSalvar();
+  sbpAposStatusB();
 }
 
 function stbAplicarAcomp(suf){
@@ -21456,7 +21460,9 @@ var GOV_CARDS = [
   { chave:'rejeitados', nome:'Rejeite Fornecedor',          cor:'var(--vm)',  fundo:'var(--vmc)', proprio:true },
   { chave:'rejsup',     nome:'Rejeite Supervisor',          cor:'var(--am)',  fundo:'var(--amc)', proprio:true },
   { chave:'statusb',    nome:'Status B',                    cor:'var(--am)',  fundo:'var(--amc)', proprio:true },
-  { chave:'memorizados',nome:'Itens memorizados',            cor:'var(--azm)', fundo:'var(--azc)', proprio:true }
+  { chave:'memorizados',nome:'Itens memorizados',            cor:'var(--azm)', fundo:'var(--azc)', proprio:true },
+  // 02/12 — o desfecho dos itens que o Status B concluiu como PATEC
+  { chave:'sbpatec',    nome:'Status B - Tratativa PATEC',  cor:'var(--azm)', fundo:'var(--azc)', proprio:true }
 ];
 // Os cards que vêm do MAPA — são os que passam pela distribuição e,
 // por isso, têm dono e número de pedido para mostrar. Os outros
@@ -21472,7 +21478,9 @@ var GOV_COM_PEDIDO = ['emitir','patec','patecman'];
 
 var GOV_LINHAS = [
   ['emitir','patec','patecman','negociar','dpv','cockpit'],
-  ['pateciden','patecgm','rejeitados','rejsup','statusb','memorizados']
+  ['pateciden','patecgm','rejeitados','rejsup','statusb','memorizados'],
+  // o Tratativa PATEC fica logo depois do Status B, que é de onde ele vem
+  ['sbpatec']
 ];
 function govLinhasDeCards(){
   var achado = {}, linhas = [];
@@ -23829,6 +23837,7 @@ function gpContar(){
   c.cockpit    = (_gpCock && _gpCock.emLib) ? _gpCock.emLib : 0;
   c.memorizados = (_gpMem && _gpMem.itens) ? _gpMem.itens.length : 0;
   c.statusb     = gpSBPendentes().length;
+  c.sbpatec     = sbpAbertos().length;
   return { por:c, vindos:vindos, aguardando:aguardando, comData:comData, origem:origem };
 }
 
@@ -23840,10 +23849,18 @@ function gpCasamComOMapa(){
   return n;
 }
 
+var _sbpBuscando = false;
 function gpRender(){
   var box = document.getElementById('gp-cards');
   var av  = document.getElementById('gp-aviso');
   if (!box) return;
+  // o número do card Tratativa PATEC vem da base própria dele: busca
+  // uma vez por sessão e redesenha, para o card não nascer zerado
+  if (typeof _sbp !== 'undefined' && _sbp && !_sbp.carregado && !_sbpBuscando) {
+    _sbpBuscando = true;
+    sbpCarregar().then(function(){ _sbpBuscando = false; gpRender(); })
+                 .catch(function(){ _sbpBuscando = false; });
+  }
   if (!gpItens().length) {
     if (av) av.innerHTML = '<div style="color:var(--am);padding:.6rem 0">'
       + 'Nenhum MAPA guardado para ' + cpDataBR(gpDataSel()) + '. '
@@ -23981,6 +23998,12 @@ async function gpAbrirCard(ch){
   // O Status B da Governança desenha a MESMA lista da aba, então
   // precisa do dia carregado em _stbDia — quem entra direto pela
   // Governança não passou pela aba.
+  if (_gpCard === 'sbpatec') {
+    if (!_sbp.carregado) {
+      try { await sbpCarregar(true); } catch (e) { console.warn('gpAbrirCard/sbpatec:', e); }
+      gpRender();
+    }
+  }
   if (_gpCard === 'statusb') {
     if (!_stbDia || !(_stbDia.itens || []).length) {
       var dia = (_gpSB && _gpSB.data) ? _gpSB.data : stbDataSel();
@@ -23999,6 +24022,7 @@ function gpRenderDetalhe(){
   if (_gpCard === 'rejsup')     { box.innerHTML = gpHtmlRejeiteSup();  return; }
   if (_gpCard === 'cockpit')    { box.innerHTML = gpHtmlCockpit();    return; }
   if (_gpCard === 'memorizados'){ box.innerHTML = gpHtmlMemorizados(); return; }
+  if (_gpCard === 'sbpatec')    { box.innerHTML = gpHtmlSBPatec();     return; }
   if (_gpCard === 'statusb') {
     box.innerHTML = gpHtmlStatusB();
     // o container existe só agora: a lista compartilhada entra nele
@@ -27904,6 +27928,277 @@ function rjsBaixarFora(){
 
 // Status B: a lista é só leitura aqui. Quem trata é a aba do Controle de
 // Pedidos — este card existe para o André ver o tamanho da fila.
+// ════════════════════════════════════════════
+// STATUS B — TRATATIVA PATEC
+//
+// André, 02/12: "referente o card status B, sempre que o item for
+// concluído como PATEC precisamos criar um novo card apenas com estes
+// itens, para que a gente consiga fazer o monitoramento deles até o
+// fim... os itens do card de status B que forem concluídos como PATEC
+// deverão aparecer neste novo card, e no card anterior ele fica
+// concluído, passando a tratativa para o novo card."
+//
+// O Status B é um retrato POR DIA (uma pasta por data). Este card não
+// pode ser: o item fica aqui até alguém dizer o que aconteceu com ele,
+// venha de que dia vier. Por isso ele tem base própria, acumulada, com
+// uma linha por item — e a entrada é automática: quem concluir PATEC
+// lá entra aqui.
+// ════════════════════════════════════════════
+var SBP_DOC = 'statusb_tratativa_patec';
+var SBP_CONCLUSOES = ['Pedido', 'Devolução', 'Republicação'];
+var _sbp = { itens:{}, atualizadoEm:'', atualizadoPor:'', carregado:false };
+
+function sbpChave(rc, seq){
+  return String(rc == null ? '' : rc).trim() + '|' + String(seq == null ? '' : seq).trim();
+}
+function sbpLista(){
+  return Object.keys(_sbp.itens || {}).map(function(k){
+    var o = _sbp.itens[k] || {};
+    return { chave:k, rc:o.rc || k.split('|')[0], seq:o.seq || k.split('|')[1],
+             oport:o.oport || '', itemOp:o.itemOp || '', pedido:o.pedido || '',
+             analista:o.analista || '', entrouEm:o.entrouEm || '', doDia:o.doDia || '',
+             conclusao:o.conclusao || '', conclusaoEm:o.conclusaoEm || '', por:o.por || '' };
+  }).sort(function(a, b){
+    if ((a.entrouEm || '') !== (b.entrouEm || '')) return (a.entrouEm || '') < (b.entrouEm || '') ? -1 : 1;
+    return String(a.rc).localeCompare(String(b.rc));
+  });
+}
+function sbpAbertos(){ return sbpLista().filter(function(i){ return !i.conclusao; }); }
+function sbpFeitos(){ return sbpLista().filter(function(i){ return !!i.conclusao; }); }
+
+// o analista do pedido: o de agora, pela medição; na falta dela, o que
+// foi guardado quando o item entrou
+function sbpAnalista(i){
+  var n = '';
+  try { n = (gpRespInfo(i.rc, i.seq, i.pedido) || {}).nome || ''; } catch (e) {}
+  return n || i.analista || '';
+}
+
+async function sbpCarregar(forcar){
+  if (_sbp.carregado && !forcar) return true;
+  try {
+    var db = getDB();
+    if (!db) return false;
+    var doc = await db.collection('config').doc(SBP_DOC).get();
+    var d = (doc.exists ? doc.data() : null) || {};
+    _sbp.itens = d.itens || {};
+    _sbp.atualizadoEm = d.atualizadoEm || '';
+    _sbp.atualizadoPor = d.atualizadoPor || '';
+    _sbp.carregado = true;
+    return true;
+  } catch (e) { console.warn('sbpCarregar:', e); return false; }
+}
+
+// Só grava depois de ter lido — a trava que faltou no rejeite em 29/11.
+async function sbpGravar(){
+  if (!_sbp.carregado) return false;
+  try {
+    var db = getDB();
+    if (!db) return false;
+    _sbp.atualizadoEm = new Date().toISOString();
+    _sbp.atualizadoPor = cpQuem();
+    await db.collection('config').doc(SBP_DOC).set({
+      itens:_sbp.itens, atualizadoEm:_sbp.atualizadoEm, atualizadoPor:_sbp.atualizadoPor
+    }, { merge:true });
+    return true;
+  } catch (e) { console.warn('sbpGravar:', e); return false; }
+}
+
+// ── a ponte com o Status B ───────────────────────────────────────
+// Roda depois de qualquer mudança de conclusão no Status B: quem virou
+// PATEC entra, quem deixou de ser PATEC sai — a não ser que já tenha
+// tratativa aqui, e aí fica (o trabalho feito não se apaga sozinho).
+function sbpSincronizar(){
+  if (!_sbp.carregado || !_stbDia) return { entraram:0, sairam:0, presos:0 };
+  var r = { entraram:0, sairam:0, presos:0 };
+  (_stbDia.itens || []).forEach(function(i){
+    var k = sbpChave(i.rc, i.seq);
+    var ehPatec = stbConclNorm(i.conclusao) === 'PATEC';
+    var tem = !!_sbp.itens[k];
+    if (ehPatec && !tem) {
+      var nome = '';
+      try { nome = (gpRespInfo(i.rc, i.seq, i.pedido) || {}).nome || ''; } catch (e) {}
+      _sbp.itens[k] = { rc:String(i.rc || ''), seq:String(i.seq || ''),
+                        oport:String(i.oport || ''), itemOp:String(i.itemOp || ''),
+                        pedido:String(i.pedido || ''), analista:nome,
+                        entrouEm: i.conclusaoEm || cpHojeISO(),
+                        doDia: _stbDia.data || '', conclusao:'', conclusaoEm:'', por:'' };
+      r.entraram++;
+    } else if (!ehPatec && tem) {
+      if (_sbp.itens[k].conclusao) r.presos++;      // já tratado aqui: fica
+      else { delete _sbp.itens[k]; r.sairam++; }
+    }
+  });
+  return r;
+}
+
+async function sbpAposStatusB(){
+  try {
+    if (!_sbp.carregado) await sbpCarregar();
+    var r = sbpSincronizar();
+    if (r.entraram || r.sairam) await sbpGravar();
+    if (r.presos) {
+      var st = document.getElementById('stb-status');
+      if (st) st.innerHTML = '<span style="color:var(--am)">⚠ ' + cpNum(r.presos)
+        + ' item(ns) já estão tratados em <strong>Status B - Tratativa PATEC</strong> e '
+        + 'continuam lá, mesmo com a conclusão mudada aqui.</span>';
+    }
+  } catch (e) { console.warn('sbpAposStatusB:', e); }
+}
+
+// ── trazer o que já foi concluído como PATEC nos dias anteriores ──
+// O card nasce em 02/12, mas a conclusão PATEC existe desde 11/11. Sem
+// isto, o monitoramento começaria do zero e o que já está em PATEC
+// ficaria sem acompanhamento nenhum.
+async function sbpImportarHistorico(){
+  var el = document.getElementById('sbp-status');
+  if (el) el.innerHTML = '⏳ procurando nos dias anteriores...';
+  try {
+    if (!_sbp.carregado) await sbpCarregar();
+    var db = getDB();
+    if (!db) { if (el) el.innerHTML = '<span style="color:var(--vm)">Sem conexão com a base.</span>'; return; }
+    var snap = await db.collection(STB_COL).get();
+    var achei = 0, novos = 0, dias = 0;
+    snap.forEach(function(doc){
+      var d = doc.data() || {};
+      dias++;
+      (d.itens || []).forEach(function(i){
+        if (stbConclNorm(i.conclusao) !== 'PATEC') return;
+        achei++;
+        var k = sbpChave(i.rc, i.seq);
+        if (_sbp.itens[k]) return;
+        _sbp.itens[k] = { rc:String(i.rc || ''), seq:String(i.seq || ''),
+                          oport:String(i.oport || ''), itemOp:String(i.itemOp || ''),
+                          pedido:String(i.pedido || ''), analista:'',
+                          entrouEm: i.conclusaoEm || d.data || '',
+                          doDia: d.data || doc.id, conclusao:'', conclusaoEm:'', por:'' };
+        novos++;
+      });
+    });
+    var ok = novos ? await sbpGravar() : true;
+    gpRender();
+    if (el) el.innerHTML = '<span style="color:' + (ok ? 'var(--vd)' : 'var(--vm)') + '">'
+      + (ok ? '✓ ' : '✗ ') + cpNum(dias) + ' dia(s) lidos · ' + cpNum(achei)
+      + ' conclusão(ões) PATEC encontradas · <strong>' + cpNum(novos)
+      + '</strong> item(ns) novo(s) trazidos para cá'
+      + (achei - novos ? ' · ' + cpNum(achei - novos) + ' já estavam aqui' : '')
+      + (ok ? '.' : ' — mas a base recusou a gravação.') + '</span>';
+  } catch (e) {
+    if (el) el.innerHTML = '<span style="color:var(--vm)">✗ ' + cpEsc(e.message || e) + '</span>';
+  }
+}
+
+async function sbpConcluir(chave, valor){
+  if (!_sbp.carregado) await sbpCarregar();
+  var o = _sbp.itens[chave];
+  if (!o) return;
+  var v = String(valor || '').trim();
+  if (v && SBP_CONCLUSOES.indexOf(v) === -1) v = '';
+  o.conclusao = v;
+  o.conclusaoEm = v ? cpHojeISO() : '';
+  o.por = v ? cpQuem() : '';
+  gpRender();
+  var ok = await sbpGravar();
+  var el = document.getElementById('sbp-status');
+  if (el) el.innerHTML = ok
+    ? '<span style="color:var(--vd)">✓ ' + cpEsc(chave.replace('|', ' / '))
+      + (v ? ' concluído como ' + cpEsc(v) : ' voltou para em aberto') + '</span>'
+    : '<span style="color:var(--vm)">✗ não consegui gravar — vale só nesta tela.</span>';
+}
+
+function sbpExportar(){
+  var l = sbpLista();
+  if (!l.length) { alert('Nada para exportar ainda.'); return; }
+  var cab = ['Analista do Pedido','RC','Item','Oportunidade','Item da OP','Pedido',
+             'Entrou em','Do dia','Conclusão','Concluído em','Por'];
+  var aoa = [cab].concat(l.map(function(i){
+    return [sbpAnalista(i), i.rc, i.seq, i.oport, i.itemOp, i.pedido,
+            i.entrouEm ? cpDataBR(i.entrouEm) : '', i.doDia ? cpDataBR(i.doDia) : '',
+            i.conclusao || 'em aberto', i.conclusaoEm ? cpDataBR(i.conclusaoEm) : '', i.por];
+  }));
+  var wb = XLSX.utils.book_new();
+  var ws = XLSX.utils.aoa_to_sheet(aoa);
+  ws['!cols'] = [{wch:30},{wch:12},{wch:8},{wch:16},{wch:11},{wch:14},
+                 {wch:12},{wch:12},{wch:16},{wch:14},{wch:18}];
+  ws['!autofilter'] = { ref: XLSX.utils.encode_range({
+    s:{ r:0, c:0 }, e:{ r:Math.max(1, aoa.length) - 1, c:cab.length - 1 } }) };
+  XLSX.utils.book_append_sheet(wb, ws, 'Tratativa PATEC');
+  XLSX.writeFile(wb, 'StatusB_Tratativa_PATEC_' + cpHojeISO().replace(/-/g, '') + '.xlsx');
+}
+
+var _sbpVerFeitos = false;
+function sbpVerFeitos(v){ _sbpVerFeitos = !!v; gpRender(); }
+
+function gpHtmlSBPatec(){
+  var abertos = sbpAbertos(), feitos = sbpFeitos();
+  var lista = _sbpVerFeitos ? sbpLista() : abertos;
+  var h = '<div class="cd"><div class="cd-t" style="justify-content:space-between">'
+    + '<span>Status B - Tratativa PATEC — ' + cpNum(abertos.length) + ' em aberto'
+    +   (feitos.length ? ' · ' + cpNum(feitos.length) + ' concluído(s)' : '') + '</span>'
+    + '<span style="display:flex;gap:8px;flex-wrap:wrap">'
+    +   '<button class="btn btn-s" onclick="sbpImportarHistorico()" '
+    +     'title="Varre os dias já gravados do Status B e traz para cá tudo que foi '
+    +     'concluído como PATEC">⟲ Trazer os já concluídos</button>'
+    +   (lista.length ? '<button class="btn btn-s" onclick="sbpExportar()">⬇ Baixar Excel</button>' : '')
+    +   '<button class="btn btn-s" onclick="sbpVerFeitos(' + (_sbpVerFeitos ? 'false' : 'true') + ')">'
+    +     (_sbpVerFeitos ? '👁 só os em aberto' : '👁 ver os concluídos') + '</button>'
+    +   '<button class="btn btn-s" onclick="gpAbrirCard(\'sbpatec\')">✕ Fechar</button>'
+    + '</span></div>'
+    + '<div style="font-size:11px;color:var(--tx2);line-height:1.8;margin-bottom:.7rem">'
+    +   'Entram aqui os itens que você concluiu como <strong>PATEC</strong> no Status B — '
+    +   'lá eles ficam concluídos, e a tratativa continua neste card até o desfecho. '
+    +   'O <strong>analista do pedido</strong> é quem emitiu o pedido, pela medição.'
+    +   (_sbp.atualizadoEm
+          ? '<br>Última alteração: ' + cpEsc(cpDataBR(String(_sbp.atualizadoEm).slice(0, 10)))
+            + (_sbp.atualizadoPor ? ' por ' + cpEsc(_sbp.atualizadoPor) : '') + '.'
+          : '')
+    + '</div>'
+    + '<div id="sbp-status" style="font-size:11.5px;margin-bottom:.6rem;min-height:14px"></div>';
+  if (!lista.length) {
+    h += '<div style="font-size:12px;color:var(--tx2)">'
+      + (feitos.length
+          ? 'Nenhum item em aberto — os ' + cpNum(feitos.length) + ' já tratados estão no '
+            + '"ver os concluídos".'
+          : 'Nada aqui ainda. Assim que você concluir um item do Status B como <strong>PATEC</strong>, '
+            + 'ele aparece nesta lista. Se já houver itens concluídos antes, use '
+            + '<strong>⟲ Trazer os já concluídos</strong>.')
+      + '</div></div>';
+    return h;
+  }
+  h += '<div style="overflow:auto;max-height:520px"><table><thead><tr>'
+    + '<th>Analista do Pedido</th><th>RC</th><th>Item</th><th>Oportunidade</th>'
+    + '<th>Item da OP</th><th style="text-align:center">Em PATEC desde</th>'
+    + '<th>Conclusão</th></tr></thead><tbody>';
+  lista.forEach(function(i){
+    var nome = sbpAnalista(i);
+    h += '<tr' + (i.conclusao ? ' style="background:var(--vdc)"' : '') + '>'
+      + '<td style="font-size:11px;font-weight:600' + (nome ? '' : ';color:var(--tx2);font-weight:400')
+      +   '">' + cpEsc(nome || '—') + '</td>'
+      + '<td style="font-weight:700;color:var(--az)">' + cpEsc(i.rc) + '</td>'
+      + '<td style="font-weight:600">' + cpEsc(i.seq) + '</td>'
+      + '<td style="font-size:10.5px">' + cpEsc(i.oport || '—') + '</td>'
+      + '<td>' + cpEsc(i.itemOp || '—') + '</td>'
+      + '<td style="text-align:center;font-size:10.5px">'
+      +   (i.entrouEm ? cpEsc(cpDataBR(i.entrouEm)) : '<span style="color:var(--tx2)">—</span>')
+      + '</td>'
+      + '<td><select onchange="sbpConcluir(\'' + cpEsc(i.chave) + '\', this.value)"'
+      +   ' style="font-size:11.5px;padding:4px 7px;border:1.5px solid '
+      +   (i.conclusao ? 'var(--vd)' : 'var(--brd)') + ';border-radius:7px;min-width:150px">'
+      +   '<option value="">— escolha —</option>'
+      +   SBP_CONCLUSOES.map(function(c){
+            return '<option' + (i.conclusao === c ? ' selected' : '') + '>' + cpEsc(c) + '</option>';
+          }).join('')
+      +   '</select>'
+      +   (i.conclusaoEm
+            ? '<div style="font-size:9.5px;color:var(--tx2);margin-top:2px">'
+              + cpEsc(cpDataBR(i.conclusaoEm)) + (i.por ? ' · ' + cpEsc(i.por) : '') + '</div>'
+            : '')
+      + '</td></tr>';
+  });
+  h += '</tbody></table></div></div>';
+  return h;
+}
+
 function gpHtmlStatusB(){
   var pend = gpSBPendentes(), feitos = gpSBMarcados();
   var h = '<div class="cd"><div class="cd-t" style="justify-content:space-between">'
