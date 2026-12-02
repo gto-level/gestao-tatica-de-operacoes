@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '02/12 10:30';
+var GTO_BUILD = '02/12 17:20';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -8383,6 +8383,12 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--azm);box
           <button class="btn btn-p" style="font-size:11px" onclick="sbAbrirModal()">＋ Adicionar item</button>
           <button class="btn btn-g" style="font-size:11px" onclick="sbAbrirImport()">📤 Importar planilha</button>
           <button class="btn btn-s" style="font-size:11px" onclick="sbSyncAbrir()">🔄 Sincronizar com a relação</button>
+          <label style="font-size:11px;color:var(--tx2);display:flex;align-items:center;gap:5px;cursor:pointer"
+                 title="A tabela mostra só os itens em aberto. Marque para ver também os já finalizados — é onde aparece quem concluiu, quando e qual foi a destinação.">
+            <input type="checkbox" id="sb-ver-finalizados" onchange="sbVerFinalizados(this.checked)"> ver concluídos
+          </label>
+          <span id="sb-rt" style="font-size:10.5px;margin-left:auto"
+                title="A lista se atualiza sozinha: item novo ou concluído aparece aqui sem recarregar nada."></span>
         </div>
 
         <!-- Modal SINCRONIZAR — acerta a base inteira contra uma relação -->
@@ -8516,6 +8522,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--azm);box
           <table>
             <thead><tr>
               <th>Analista</th><th>RC</th><th>SEQ</th><th>Oportunidade</th><th>Item OP</th>
+              <th title="Quem concluiu o item como PATEC no módulo Pedidos — é essa pessoa que acompanha o item no card Status B - Tratativa PATEC, lá">Tratando no Pedidos</th>
               <th>Status Tratamento</th><th>Envio</th><th>Prazo</th><th>Status</th>
               <th>Ações</th><th>Finalizado</th><th>Comentário</th><th>Grupo Mercadorias</th>
             </tr></thead>
@@ -10429,6 +10436,10 @@ function go(id, el) {
     setTimeout(function(){ try { jgeAbrir(); } catch (e) {} }, 60);
   // Sai da página do ADM → desliga o tempo real do Controle das Equipes.
   if(id!=='adm' && typeof _cePararRT==='function') _cePararRT();
+  // Mesma coisa com o Status B e com o card Tratativa PATEC: o listener
+  // vive enquanto a página dele está aberta.
+  if(id!=='governanca' && typeof sbRtDesligar==='function') sbRtDesligar();
+  if(id!=='governanca-pedidos' && typeof sbpRtDesligar==='function') sbpRtDesligar();
   // Plano de Ação: liberado para ADLV e FAST (cada módulo usa sua própria
   // base do Firebase — getDB()/_lsMod() já isolam os dados automaticamente).
   document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
@@ -27957,7 +27968,11 @@ function sbpLista(){
     return { chave:k, rc:o.rc || k.split('|')[0], seq:o.seq || k.split('|')[1],
              oport:o.oport || '', itemOp:o.itemOp || '', pedido:o.pedido || '',
              analista:o.analista || '', entrouEm:o.entrouEm || '', doDia:o.doDia || '',
-             conclusao:o.conclusao || '', conclusaoEm:o.conclusaoEm || '', por:o.por || '' };
+             conclusao:o.conclusao || '', conclusaoEm:o.conclusaoEm || '', por:o.por || '',
+             // a ponte com o PATEC: sem estes três aqui, a tela não teria
+             // como dizer se o item chegou lá (a mesma armadilha da
+             // whitelist que já comeu campo em três gravações)
+             enviadoPor:o.enviadoPor || '', patecOk:!!o.patecOk, patecErro:o.patecErro || '' };
   }).sort(function(a, b){
     if ((a.entrouEm || '') !== (b.entrouEm || '')) return (a.entrouEm || '') < (b.entrouEm || '') ? -1 : 1;
     return String(a.rc).localeCompare(String(b.rc));
@@ -28004,13 +28019,39 @@ async function sbpGravar(){
   } catch (e) { console.warn('sbpGravar:', e); return false; }
 }
 
+// ── TEMPO REAL — o card Tratativa PATEC ─────────────────────────
+// A base do card é um documento só, então um listener resolve: item que
+// alguém da equipe concluiu como PATEC, ou concluiu aqui, aparece na
+// tela de todo mundo sem ninguém clicar em nada. Desliga ao sair da
+// página da Governança de pedidos.
+var _sbpRt = null, _sbpRtEm = '';
+function sbpRtLigar(){
+  try {
+    if (typeof firebase === 'undefined' || !_fbLoaded) return;
+    var db = getDB();
+    if (!db || _sbpRt) return;
+    _sbpRt = db.collection('config').doc(SBP_DOC).onSnapshot(function(doc){
+      var d = (doc.exists ? doc.data() : null) || {};
+      _sbp.itens = d.itens || {};
+      _sbp.atualizadoEm = d.atualizadoEm || '';
+      _sbp.atualizadoPor = d.atualizadoPor || '';
+      _sbp.carregado = true;
+      _sbpRtEm = new Date().toLocaleTimeString('pt-BR');
+      try { gpRender(); } catch (e) {}
+    }, function(e){ console.warn('sbp RT:', e); });
+  } catch (e) { console.warn('sbpRtLigar:', e); }
+}
+function sbpRtDesligar(){
+  if (_sbpRt) { try { _sbpRt(); } catch (e) {} _sbpRt = null; }
+}
+
 // ── a ponte com o Status B ───────────────────────────────────────
 // Roda depois de qualquer mudança de conclusão no Status B: quem virou
 // PATEC entra, quem deixou de ser PATEC sai — a não ser que já tenha
 // tratativa aqui, e aí fica (o trabalho feito não se apaga sozinho).
 function sbpSincronizar(){
-  if (!_sbp.carregado || !_stbDia) return { entraram:0, sairam:0, presos:0 };
-  var r = { entraram:0, sairam:0, presos:0 };
+  if (!_sbp.carregado || !_stbDia) return { entraram:0, sairam:0, presos:0, novos:[] };
+  var r = { entraram:0, sairam:0, presos:0, novos:[] };
   (_stbDia.itens || []).forEach(function(i){
     var k = sbpChave(i.rc, i.seq);
     var ehPatec = stbConclNorm(i.conclusao) === 'PATEC';
@@ -28022,7 +28063,11 @@ function sbpSincronizar(){
                         oport:String(i.oport || ''), itemOp:String(i.itemOp || ''),
                         pedido:String(i.pedido || ''), analista:nome,
                         entrouEm: i.conclusaoEm || cpHojeISO(),
-                        doDia: _stbDia.data || '', conclusao:'', conclusaoEm:'', por:'' };
+                        doDia: _stbDia.data || '', conclusao:'', conclusaoEm:'', por:'',
+                        // quem concluiu no Status B é quem mandou o item
+                        // para o PATEC — é esse nome que aparece lá
+                        enviadoPor: cpQuem(), patecOk:false, patecErro:'' };
+      r.novos.push(k);
       r.entraram++;
     } else if (!ehPatec && tem) {
       if (_sbp.itens[k].conclusao) r.presos++;      // já tratado aqui: fica
@@ -28032,17 +28077,195 @@ function sbpSincronizar(){
   return r;
 }
 
+// ════════════════════════════════════════════
+// A PONTE COM O PATEC (02/12)
+//
+// André: "agora vamos precisar ligar o card status B - tratativa patec
+// com o módulo patec - adlv. Atenção: são firebase diferentes que
+// precisam para este card se conversar."
+//
+// São mesmo. O módulo Pedidos tem projeto próprio; o PATEC do ADLV é
+// outro. O que liga os dois é getDBUsuarios(), que aponta SEMPRE para o
+// projeto do ADLV — é por ele que o login passa. Então a escrita daqui
+// cai lá, sem misturar as bases: nada do Pedidos é copiado para o
+// PATEC além destes itens, que é exatamente o que ele pediu.
+//
+// No PATEC o Status B guarda:
+//   config/sb_itens     → a lista {rc, seq, op, item, analista}
+//   gov_sb/<chave>      → status, envio, finalizado, comentário
+// O item novo entra com status AG. TRATAMENTO e SEM envio, que é o que
+// a tela de lá calcula como AG. AÇÃO. A data em que recebemos, quem
+// mandou e, depois, o desfecho ficam no gov_sb do próprio item.
+var SBP_PATEC_STATUS = 'AG. TRATAMENTO';
+// André, 02/12: "módulo patec, os itens precisam entrar no nome da
+// Wanessa". É ela quem trata no PATEC o que vem do time de pedidos.
+var SBP_PATEC_ANALISTA = 'Wanessa';
+
+function sbpChavePatec(i){
+  return [i.rc, i.seq, i.oport, i.itemOp].map(function(v){
+    return String(v == null ? '' : v).trim(); }).join('|');
+}
+function sbpDocPatec(chave){ return String(chave).replace(/[|]/g, '_'); }
+
+// Manda o item para o Status B do PATEC. Devolve { ok, erro } — quem
+// chama mostra na tela: item que ficou só aqui é item que ninguém vai
+// tratar lá.
+async function sbpEnviarPatec(i){
+  try {
+    var db = getDBUsuarios();
+    if (!db) return { ok:false, erro:'não consegui abrir a base do PATEC' };
+    var chave = sbpChavePatec(i);
+    var ref = db.collection('config').doc('sb_itens');
+    var doc = await ref.get();
+    var d = (doc.exists ? doc.data() : null) || {};
+    var itens = Array.isArray(d.itens) ? d.itens : [];
+    var remov = Array.isArray(d.removidos) ? d.removidos : [];
+    var ix = -1;
+    itens.forEach(function(x, n){
+      if ([x.rc, x.seq, x.op, x.item].map(function(v){
+        return String(v == null ? '' : v).trim(); }).join('|') === chave) ix = n;
+    });
+    if (ix === -1) {
+      itens.push({ rc:String(i.rc || ''), seq:String(i.seq || ''),
+                   op:String(i.oport || ''), item:String(i.itemOp || ''),
+                   analista:SBP_PATEC_ANALISTA, dePedidos:true });
+    } else if (!String(itens[ix].analista || '').trim()) {
+      // item que já tinha sido mandado sem analista (ou lançado lá sem
+      // dono): passa a ser da Wanessa. Analista preenchido não se mexe.
+      itens[ix].analista = SBP_PATEC_ANALISTA;
+      itens[ix].dePedidos = true;
+    }
+    // reconduzir um item que tinha sido tirado de lá também o tira da
+    // lista de exclusões — senão ele sumiria no próximo carregamento
+    remov = remov.filter(function(k){ return k !== chave; });
+    await ref.set({ itens:itens, removidos:remov, dt:new Date().toISOString() }, { merge:false });
+    // Se o item já tem tratativa lá, o status e o envio são da equipe do
+    // PATEC — não se apagam daqui. Só o que falta é escrito.
+    var gref = db.collection('gov_sb').doc(sbpDocPatec(chave));
+    var gdoc = await gref.get();
+    var g = (gdoc.exists ? gdoc.data() : null) || {};
+    var novo = { chave: chave, dePedidos: true,
+                 // Quem concluiu no Status B é quem acompanha. Se o item
+                 // voltou e outra pessoa concluiu, o nome é o dela — por
+                 // isso o do item ganha do que já estava gravado. Item
+                 // trazido do histórico não tem nome: fica em branco, e
+                 // não com o de quem apertou importar.
+                 enviadoPor: i.enviadoPor || g.enviadoPor || '',
+                 recebidoEm: g.recebidoEm || i.entrouEm || cpHojeISO(),
+                 ts: new Date().toISOString() };
+    if (!g.status) novo.status = SBP_PATEC_STATUS;   // sem envio → a tela de lá mostra AG. AÇÃO
+    if (g.envio == null) novo.envio = '';
+    if (g.finalizado == null) novo.finalizado = '';
+    await gref.set(novo, { merge:true });
+    return { ok:true, erro:'' };
+  } catch (e) {
+    console.warn('sbpEnviarPatec:', e);
+    return { ok:false, erro:String((e && (e.message || e.code)) || e) };
+  }
+}
+
+// O desfecho daqui fecha o item lá — mas SÓ se ele ainda estiver em
+// tratamento no PATEC.
+//
+// André, 02/12: "itens concluidos no modulo patec que precisem ter
+// qualquer ajuste feito no card status B-tratativa não altera o status
+// dentro do card patec (definição de conclusão no card status B patec
+// não deve ser alterada)... itens concluidos em patec deverão
+// permanecer com o status de conclusão, mesmo se o pessoal de pedidos
+// alterar no modulo deles."
+//
+// Então a conclusão do PATEC é a palavra final. O desfecho do Pedidos
+// fica sempre gravado em campos próprios (pedDestino/pedPor/pedEm), que
+// é o que a tela de lá mostra como "no Pedidos"; e o Status de
+// Tratamento nunca é tocado por aqui.
+async function sbpConcluirPatec(i){
+  try {
+    var db = getDBUsuarios();
+    if (!db) return { ok:false, erro:'não consegui abrir a base do PATEC' };
+    var chave = sbpChavePatec(i);
+    var ref = db.collection('gov_sb').doc(sbpDocPatec(chave));
+    var doc = await ref.get();
+    var g = (doc.exists ? doc.data() : null) || {};
+    var jaLa = !!String(g.finalizado || '').trim();
+    var destino = i.conclusao || '', quem = i.por || '',
+        quando = i.conclusaoEm || cpHojeISO();
+    var o = { chave:chave, dePedidos:true,
+              pedDestino:destino, pedPor:quem, pedEm:quando,
+              ts:new Date().toISOString() };
+    if (!jaLa) {
+      o.finalizado = quando;
+      o.destino = destino;
+      o.concluidoPor = quem;
+      o.concluidoEm = quando;
+      o.comentario = 'Concluído no módulo Pedidos — ' + destino + ' · ' + quem
+                   + ' · ' + cpDataBR(quando);
+    }
+    await ref.set(o, { merge:true });
+    return { ok:true, erro:'', mantido:jaLa };
+  } catch (e) {
+    console.warn('sbpConcluirPatec:', e);
+    return { ok:false, erro:String((e && (e.message || e.code)) || e) };
+  }
+}
+
+// Desfez a conclusão aqui. A conclusão do PATEC NÃO é mexida — quem
+// precisa reabrir faz isso no próprio Status B do PATEC, no botão
+// ⟲ Reabrir. Daqui só sai o registro do desfecho do Pedidos.
+async function sbpDesfazerPatec(i){
+  try {
+    var db = getDBUsuarios();
+    if (!db) return { ok:false, erro:'não consegui abrir a base do PATEC' };
+    var ref = db.collection('gov_sb').doc(sbpDocPatec(sbpChavePatec(i)));
+    var doc = await ref.get();
+    var g = (doc.exists ? doc.data() : null) || {};
+    await ref.set({ chave:sbpChavePatec(i), pedDestino:'', pedPor:'', pedEm:'',
+                    ts:new Date().toISOString() }, { merge:true });
+    return { ok:true, erro:'', mantido:!!String(g.finalizado || '').trim() };
+  } catch (e) {
+    console.warn('sbpDesfazerPatec:', e);
+    return { ok:false, erro:String((e && (e.message || e.code)) || e) };
+  }
+}
+
+// o recado do que foi (ou não foi) para o PATEC
+function sbpRecadoPatec(r){
+  if (!r || (!r.ok && !r.erro)) return '';
+  if (!r.ok) return ' <span style="color:var(--vm)">· ✗ NÃO chegou ao Status B do PATEC ('
+    + cpEsc(r.erro) + ') — o item está só aqui</span>';
+  return r.mantido
+    ? ' <span style="color:var(--am)">· o PATEC já havia concluído este item: a conclusão '
+      + 'de lá fica como está (para reabrir, é no Status B do módulo PATEC)</span>'
+    : ' <span style="color:var(--vd)">· espelhado no Status B do PATEC</span>';
+}
+
 async function sbpAposStatusB(){
   try {
     if (!_sbp.carregado) await sbpCarregar();
     var r = sbpSincronizar();
     if (r.entraram || r.sairam) await sbpGravar();
-    if (r.presos) {
-      var st = document.getElementById('stb-status');
-      if (st) st.innerHTML = '<span style="color:var(--am)">⚠ ' + cpNum(r.presos)
-        + ' item(ns) já estão tratados em <strong>Status B - Tratativa PATEC</strong> e '
-        + 'continuam lá, mesmo com a conclusão mudada aqui.</span>';
+    // o que entrou aqui entra no Status B do PATEC, na outra base
+    var falhou = 0, foram = 0, ultimoErro = '';
+    for (var n = 0; n < (r.novos || []).length; n++) {
+      var k = r.novos[n];
+      var it = _sbp.itens[k];
+      if (!it) continue;
+      var res = await sbpEnviarPatec(it);
+      it.patecOk = !!res.ok;
+      it.patecErro = res.erro || '';
+      if (res.ok) foram++; else { falhou++; ultimoErro = res.erro; }
     }
+    if (foram || falhou) await sbpGravar();
+    var st = document.getElementById('stb-status');
+    var msg = '';
+    if (foram) msg += '<span style="color:var(--vd)">✓ ' + cpNum(foram)
+      + ' item(ns) entraram no <strong>Status B do PATEC</strong> como AG. AÇÃO.</span> ';
+    if (falhou) msg += '<span style="color:var(--vm)">✗ ' + cpNum(falhou)
+      + ' item(ns) NÃO chegaram ao PATEC (' + cpEsc(ultimoErro) + '). Eles estão no card '
+      + 'Tratativa PATEC, mas ninguém vai vê-los lá.</span> ';
+    if (r.presos) msg += '<span style="color:var(--am)">⚠ ' + cpNum(r.presos)
+      + ' item(ns) já estão tratados em <strong>Status B - Tratativa PATEC</strong> e '
+      + 'continuam lá, mesmo com a conclusão mudada aqui.</span>';
+    if (msg && st) st.innerHTML = msg;
   } catch (e) { console.warn('sbpAposStatusB:', e); }
 }
 
@@ -28058,7 +28281,7 @@ async function sbpImportarHistorico(){
     var db = getDB();
     if (!db) { if (el) el.innerHTML = '<span style="color:var(--vm)">Sem conexão com a base.</span>'; return; }
     var snap = await db.collection(STB_COL).get();
-    var achei = 0, novos = 0, dias = 0;
+    var achei = 0, novos = 0, dias = 0, chavesNovas = [];
     snap.forEach(function(doc){
       var d = doc.data() || {};
       dias++;
@@ -28071,18 +28294,35 @@ async function sbpImportarHistorico(){
                           oport:String(i.oport || ''), itemOp:String(i.itemOp || ''),
                           pedido:String(i.pedido || ''), analista:'',
                           entrouEm: i.conclusaoEm || d.data || '',
-                          doDia: d.data || doc.id, conclusao:'', conclusaoEm:'', por:'' };
+                          doDia: d.data || doc.id, conclusao:'', conclusaoEm:'', por:'',
+                          enviadoPor: i.por || '', patecOk:false, patecErro:'' };
+        chavesNovas.push(k);
         novos++;
       });
     });
     var ok = novos ? await sbpGravar() : true;
+    // o que veio do histórico também entra no Status B do PATEC; item que
+    // já tem tratativa lá não é mexido (sbpEnviarPatec preserva o status)
+    var foram = 0, falhou = 0, ultimoErro = '';
+    for (var n = 0; n < chavesNovas.length; n++) {
+      var it = _sbp.itens[chavesNovas[n]];
+      if (!it) continue;
+      var res = await sbpEnviarPatec(it);
+      it.patecOk = !!res.ok; it.patecErro = res.erro || '';
+      if (res.ok) foram++; else { falhou++; ultimoErro = res.erro; }
+    }
+    if (foram || falhou) await sbpGravar();
     gpRender();
     if (el) el.innerHTML = '<span style="color:' + (ok ? 'var(--vd)' : 'var(--vm)') + '">'
       + (ok ? '✓ ' : '✗ ') + cpNum(dias) + ' dia(s) lidos · ' + cpNum(achei)
       + ' conclusão(ões) PATEC encontradas · <strong>' + cpNum(novos)
       + '</strong> item(ns) novo(s) trazidos para cá'
       + (achei - novos ? ' · ' + cpNum(achei - novos) + ' já estavam aqui' : '')
-      + (ok ? '.' : ' — mas a base recusou a gravação.') + '</span>';
+      + (ok ? '.' : ' — mas a base recusou a gravação.') + '</span>'
+      + (foram ? ' <span style="color:var(--vd)">· ' + cpNum(foram)
+          + ' entraram no Status B do PATEC</span>' : '')
+      + (falhou ? ' <span style="color:var(--vm)">· ✗ ' + cpNum(falhou)
+          + ' NÃO chegaram ao PATEC (' + cpEsc(ultimoErro) + ')</span>' : '');
   } catch (e) {
     if (el) el.innerHTML = '<span style="color:var(--vm)">✗ ' + cpEsc(e.message || e) + '</span>';
   }
@@ -28099,26 +28339,32 @@ async function sbpConcluir(chave, valor){
   o.por = v ? cpQuem() : '';
   gpRender();
   var ok = await sbpGravar();
+  // o mesmo desfecho no Status B do PATEC: quem concluiu, quando e para
+  // onde. Sem data, o item lá volta a ficar em aberto.
+  var rp = v ? await sbpConcluirPatec(o) : await sbpDesfazerPatec(o);
+  o.patecOk = !!rp.ok; o.patecErro = rp.erro || '';
+  if (ok) await sbpGravar();
   var el = document.getElementById('sbp-status');
-  if (el) el.innerHTML = ok
+  if (el) el.innerHTML = (ok
     ? '<span style="color:var(--vd)">✓ ' + cpEsc(chave.replace('|', ' / '))
       + (v ? ' concluído como ' + cpEsc(v) : ' voltou para em aberto') + '</span>'
-    : '<span style="color:var(--vm)">✗ não consegui gravar — vale só nesta tela.</span>';
+    : '<span style="color:var(--vm)">✗ não consegui gravar — vale só nesta tela.</span>')
+    + sbpRecadoPatec(rp);
 }
 
 function sbpExportar(){
   var l = sbpLista();
   if (!l.length) { alert('Nada para exportar ainda.'); return; }
-  var cab = ['Analista do Pedido','RC','Item','Oportunidade','Item da OP','Pedido',
-             'Entrou em','Do dia','Conclusão','Concluído em','Por'];
+  var cab = ['Analista do Pedido','Acompanha a tratativa','RC','Item','Oportunidade',
+             'Item da OP','Pedido','Entrou em','Do dia','Conclusão','Concluído em','Por'];
   var aoa = [cab].concat(l.map(function(i){
-    return [sbpAnalista(i), i.rc, i.seq, i.oport, i.itemOp, i.pedido,
+    return [sbpAnalista(i), i.enviadoPor || '', i.rc, i.seq, i.oport, i.itemOp, i.pedido,
             i.entrouEm ? cpDataBR(i.entrouEm) : '', i.doDia ? cpDataBR(i.doDia) : '',
             i.conclusao || 'em aberto', i.conclusaoEm ? cpDataBR(i.conclusaoEm) : '', i.por];
   }));
   var wb = XLSX.utils.book_new();
   var ws = XLSX.utils.aoa_to_sheet(aoa);
-  ws['!cols'] = [{wch:30},{wch:12},{wch:8},{wch:16},{wch:11},{wch:14},
+  ws['!cols'] = [{wch:30},{wch:30},{wch:12},{wch:8},{wch:16},{wch:11},{wch:14},
                  {wch:12},{wch:12},{wch:16},{wch:14},{wch:18}];
   ws['!autofilter'] = { ref: XLSX.utils.encode_range({
     s:{ r:0, c:0 }, e:{ r:Math.max(1, aoa.length) - 1, c:cab.length - 1 } }) };
@@ -28147,7 +28393,11 @@ function gpHtmlSBPatec(){
     + '<div style="font-size:11px;color:var(--tx2);line-height:1.8;margin-bottom:.7rem">'
     +   'Entram aqui os itens que você concluiu como <strong>PATEC</strong> no Status B — '
     +   'lá eles ficam concluídos, e a tratativa continua neste card até o desfecho. '
-    +   'O <strong>analista do pedido</strong> é quem emitiu o pedido, pela medição.'
+    +   'O <strong>analista do pedido</strong> é quem emitiu o pedido, pela medição; '
+    +   '<strong>Acompanha</strong> é quem concluiu o item no Status B, e é essa pessoa '
+    +   'que responde pela tratativa daqui para a frente — o pedido pode ser de um e a '
+    +   'tratativa de outro. A lista é a mesma para todos e se atualiza sozinha'
+    +   (_sbpRtEm ? ' (atualizada às ' + cpEsc(_sbpRtEm) + ')' : '') + '.'
     +   (_sbp.atualizadoEm
           ? '<br>Última alteração: ' + cpEsc(cpDataBR(String(_sbp.atualizadoEm).slice(0, 10)))
             + (_sbp.atualizadoPor ? ' por ' + cpEsc(_sbp.atualizadoPor) : '') + '.'
@@ -28166,7 +28416,11 @@ function gpHtmlSBPatec(){
     return h;
   }
   h += '<div style="overflow:auto;max-height:520px"><table><thead><tr>'
-    + '<th>Analista do Pedido</th><th>RC</th><th>Item</th><th>Oportunidade</th>'
+    + '<th>Analista do Pedido</th>'
+    + '<th title="Quem concluiu o item como PATEC no Status B — é quem acompanha a '
+    +   'tratativa daqui para a frente, mesmo que o pedido seja de outra pessoa">'
+    +   'Acompanha</th>'
+    + '<th>RC</th><th>Item</th><th>Oportunidade</th>'
     + '<th>Item da OP</th><th style="text-align:center">Em PATEC desde</th>'
     + '<th>Conclusão</th></tr></thead><tbody>';
   lista.forEach(function(i){
@@ -28174,6 +28428,13 @@ function gpHtmlSBPatec(){
     h += '<tr' + (i.conclusao ? ' style="background:var(--vdc)"' : '') + '>'
       + '<td style="font-size:11px;font-weight:600' + (nome ? '' : ';color:var(--tx2);font-weight:400')
       +   '">' + cpEsc(nome || '—') + '</td>'
+      + '<td style="font-size:11px;font-weight:700'
+      +   (i.enviadoPor ? ';color:var(--az)' : ';color:var(--tx2);font-weight:400') + '">'
+      +   cpEsc(i.enviadoPor || '—')
+      +   (i.patecErro
+            ? '<div style="font-size:9px;color:var(--vm);font-weight:700">✗ não chegou ao PATEC</div>'
+            : '')
+      + '</td>'
       + '<td style="font-weight:700;color:var(--az)">' + cpEsc(i.rc) + '</td>'
       + '<td style="font-weight:600">' + cpEsc(i.seq) + '</td>'
       + '<td style="font-size:10.5px">' + cpEsc(i.oport || '—') + '</td>'
@@ -28734,6 +28995,7 @@ async function gpAbrir(){
   await gpCarregarStatusB();
   await gpCarregarBase(gpDataSel());
   gpRender();
+  sbpRtLigar();
 }
 
 async function gpTrocarData(){
@@ -45656,7 +45918,10 @@ function govSetTab(aba, btn){
   document.getElementById('gov-tab-xgl').style.display        = aba === 'xgl'        ? 'block' : 'none';
   document.getElementById('gov-tab-concluidos').style.display = aba === 'concluidos' ? 'block' : 'none';
   document.getElementById('gov-tab-statusb').style.display    = aba === 'statusb'    ? 'block' : 'none';
-  if(aba === 'statusb') setTimeout(()=>{ if(!_sbItens.length) sbCarregarFirebase().then(sbRender); else sbRender(); }, 100);
+  if(aba === 'statusb') setTimeout(()=>{
+    if(!_sbItens.length) sbCarregarFirebase().then(sbRender); else sbRender();
+    sbRtLigar();
+  }, 100);
   var _nrTab=document.getElementById('gov-tab-novareserva'); if(_nrTab) _nrTab.style.display = aba === 'novareserva' ? 'block' : 'none';
   if(aba === 'novareserva') setTimeout(()=>{ if(!_nrItens.length) nrCarregarFirebase().then(nrRender); else nrRender(); }, 100);
   if(aba === 'xgl'){ if(!_xglItens||!_xglItens.length){ xglCarregarFirebase().then(xglRender); } else { xglRender(); } }
@@ -49147,6 +49412,22 @@ const SB_STATUS_OPCOES = [
   'SAIU DO DPV','EMITIR PEDIDO PATEC','PATEC FINALIZADO','DEVOLUÇÃO','REPUBLICAÇÃO'
 ];
 
+// Os campos que vêm do módulo Pedidos. Ficam numa função só porque o
+// carregamento normal e o listener ao vivo leem o mesmo documento — se
+// um esquecer um campo, a coluna sai vazia com o dado gravado (foi o que
+// já aconteceu três vezes com whitelist de gravação).
+function _sbCamposPonte(d){
+  d = d || {};
+  return { status:d.status||'', envio:d.envio||'',
+    finalizado:d.finalizado||'', comentario:d.comentario||'',
+    dePedidos:!!d.dePedidos, enviadoPor:d.enviadoPor||'', recebidoEm:d.recebidoEm||'',
+    destino:d.destino||'', concluidoPor:d.concluidoPor||'', concluidoEm:d.concluidoEm||'',
+    // o desfecho do lado do Pedidos, que existe mesmo quando o PATEC já
+    // tinha concluído o item por outro caminho
+    pedDestino:d.pedDestino||'', pedPor:d.pedPor||'', pedEm:d.pedEm||'',
+    reabertoPor:d.reabertoPor||'', reabertoEm:d.reabertoEm||'' };
+}
+
 function sbChave(rc, seq, op, item){
   return [rc, seq, op, item].map(v=>String(v||'').trim()).join('|');
 }
@@ -49162,60 +49443,165 @@ async function sbCarregarFirebase(){
     // Carregar itens
     const docItens = await db.collection('config').doc('sb_itens').get();
     if(docItens.exists){
-      const fbItensRaw = docItens.data().itens || [];
-      // Remover duplicatas dentro do próprio Firebase (mantém a 1ª ocorrência de cada chave).
-      // CORREÇÃO (11/07): itens lançados manualmente podiam ficar repetidos na lista
-      // salva em config/sb_itens; o carregamento copiava tudo sem deduplicar.
-      const vistos = new Set();
-      const fbItens = [];
-      fbItensRaw.forEach(r => {
-        const k = sbChave(r.rc,r.seq,r.op,r.item);
-        if(!vistos.has(k)){ vistos.add(k); fbItens.push(r); }
-      });
-      _sbItens = [...fbItens];
+      const r = sbAplicarItens(docItens.data());
       // Auto-correção: se havia duplicata, regrava a lista limpa (1 escrita, só quando necessário)
-      if(fbItens.length !== fbItensRaw.length){
+      if(r.duplicatas){
         try{
-          await db.collection('config').doc('sb_itens').set({ itens:fbItens, removidos:(docItens.data().removidos||[]), dt:new Date().toISOString() });
-          console.log('Status B: '+(fbItensRaw.length-fbItens.length)+' duplicata(s) removida(s) do Firebase.');
+          await db.collection('config').doc('sb_itens').set({ itens:r.limpa, removidos:(docItens.data().removidos||[]), dt:new Date().toISOString() });
+          console.log('Status B: '+r.duplicatas+' duplicata(s) removida(s) do Firebase.');
         }catch(e){ console.warn('sb dedup writeback:', e); }
-      }
-      // Itens tirados da base de propósito. Sem esta lista, excluir um item
-      // que veio de _SB_BASE_ITENS não adiantava nada: ele voltava sozinho no
-      // próximo load, porque a base embutida é mesclada toda vez. É o mesmo
-      // arranjo que o XGL já usava (xgl_itens.removidos).
-      _sbRemovidos = Array.isArray(docItens.data().removidos) ? docItens.data().removidos : [];
-      // Mesclar base embutida (Firebase tem prioridade)
-      // CORREÇÃO BUG (20/06): _SB_BASE_ITENS é uma base real do ADLV
-      // embutida no código — só mescla quando o módulo ativo é o ADLV.
-      if(_moduloAtivo !== 'fast'){
-        _SB_BASE_ITENS.forEach(r => {
-          const k = sbChave(r.rc,r.seq,r.op,r.item);
-          if(!vistos.has(k) && _sbRemovidos.indexOf(k) === -1){ _sbItens.push(r); vistos.add(k); }
-        });
       }
     }
     // Carregar dados manuais
     const snap = await db.collection('gov_sb').get();
-    _sbDados = {};
-    snap.forEach(doc => {
-      const d = doc.data();
-      if(d.chave) _sbDados[d.chave] = { status:d.status||'', envio:d.envio||'', finalizado:d.finalizado||'', comentario:d.comentario||'' };
-    });
-    // Mesclar base embutida
-    // (mesclagem já feita acima)
-    Object.entries(_SB_BASE_DADOS).forEach(([chave, d]) => {
-      if(!_sbDados[chave]) _sbDados[chave] = { status:d.status||'', envio:d.envio||'', finalizado:d.finalizado||'', comentario:d.comentario||'' };
-    });
+    sbAplicarDados(snap);
     console.log('Status B carregado:', _sbItens.length, 'itens');
   } catch(e){ console.warn('sbCarregarFirebase:', e); }
+}
+
+// Quem está tratando o item no módulo Pedidos, a data em que o PATEC
+// recebeu e o desfecho que o time de pedidos deu (que pode não ser o do
+// PATEC — a conclusão de lá é a que vale aqui).
+function sbCelTratando(m){
+  m = m || {};
+  if(!m.enviadoPor && !m.pedDestino) return '—';
+  var h = m.enviadoPor ? '<strong>' + String(m.enviadoPor) + '</strong>' : '—';
+  if(m.recebidoEm) h += '<div style="font-size:9.5px;color:var(--tx2)">recebido em '
+    + fmtBR(m.recebidoEm) + '</div>';
+  var dest = m.pedDestino || m.destino, por = m.pedPor || m.concluidoPor,
+      quando = m.pedEm || m.concluidoEm;
+  if(dest) h += '<div style="font-size:9.5px;color:var(--vd);font-weight:700">' + String(dest)
+    + (por ? ' · ' + String(por) : '') + (quando ? ' · ' + fmtBR(quando) : '') + '</div>';
+  if(m.reabertoPor) h += '<div style="font-size:9.5px;color:var(--am);font-weight:700">'
+    + 'reaberto por ' + String(m.reabertoPor)
+    + (m.reabertoEm ? ' · ' + fmtBR(m.reabertoEm) : '') + '</div>';
+  return h;
+}
+
+var _sbVerFinalizados = false;
+function sbVerFinalizados(v){ _sbVerFinalizados = !!v; sbRender(); }
+
+// A lista de itens do Status B, montada do documento config/sb_itens.
+// Virou função porque o carregamento normal e o listener ao vivo
+// precisam fazer exatamente a mesma coisa — dedup, removidos e a base
+// embutida do ADLV. Devolve quantas duplicatas havia, para o
+// carregamento regravar a lista limpa (o listener não grava nada).
+function sbAplicarItens(d){
+  d = d || {};
+  const raw = d.itens || [];
+  const vistos = new Set();
+  const limpa = [];
+  raw.forEach(r => {
+    const k = sbChave(r.rc,r.seq,r.op,r.item);
+    if(!vistos.has(k)){ vistos.add(k); limpa.push(r); }
+  });
+  _sbItens = [...limpa];
+  // Itens tirados da base de propósito. Sem esta lista, excluir um item
+  // que veio de _SB_BASE_ITENS não adiantava nada: ele voltava sozinho no
+  // próximo load, porque a base embutida é mesclada toda vez.
+  _sbRemovidos = Array.isArray(d.removidos) ? d.removidos : [];
+  // CORREÇÃO BUG (20/06): _SB_BASE_ITENS é uma base real do ADLV
+  // embutida no código — só mescla quando o módulo ativo é o ADLV.
+  if(_moduloAtivo !== 'fast'){
+    _SB_BASE_ITENS.forEach(r => {
+      const k = sbChave(r.rc,r.seq,r.op,r.item);
+      if(!vistos.has(k) && _sbRemovidos.indexOf(k) === -1){ _sbItens.push(r); vistos.add(k); }
+    });
+  }
+  return { limpa:limpa, duplicatas:raw.length - limpa.length };
+}
+
+function sbAplicarDados(snap){
+  const d = {};
+  snap.forEach(doc => {
+    const x = doc.data() || {};
+    // os campos da ponte com o módulo Pedidos passam por aqui; sem eles
+    // a coluna "Tratando no Pedidos" sairia vazia com o dado gravado
+    if(x.chave) d[x.chave] = _sbCamposPonte(x);
+  });
+  Object.entries(_SB_BASE_DADOS).forEach(([chave, b]) => {
+    if(!d[chave]) d[chave] = { status:b.status||'', envio:b.envio||'', finalizado:b.finalizado||'', comentario:b.comentario||'' };
+  });
+  _sbDados = d;
+  return Object.keys(d).length;
+}
+
+// ── TEMPO REAL — Status B ────────────────────────────────────────
+// André, 02/12: "essas bases precisam ser carregadas de forma
+// automática, sem precisar fazer qualquer upload ou clicar em
+// recarregar; se a pessoa concluir ou abrir um novo item, esse item deve
+// aparecer de forma automática."
+//
+// Dois listeners: a lista (config/sb_itens) e os dados de cada item
+// (gov_sb). É por aí que entra, sozinho, o item que o time de pedidos
+// acabou de concluir como PATEC. Desligam ao sair da página.
+var _sbRtItens = null, _sbRtDados = null, _sbRtEm = '';
+function sbRtLigar(){
+  try{
+    if(typeof firebase === 'undefined' || !_fbLoaded) return;
+    const db = getDB(); if(!db) return;
+    if(_sbRtItens || _sbRtDados) return;      // um listener de cada, por página
+    _sbRtItens = db.collection('config').doc('sb_itens').onSnapshot(doc => {
+      if(!doc.exists) return;
+      sbAplicarItens(doc.data());
+      sbRtAviso(); sbRender();
+    }, err => console.warn('sb RT itens:', err));
+    _sbRtDados = db.collection('gov_sb').onSnapshot(snap => {
+      sbAplicarDados(snap);
+      sbRtAviso(); sbRender();
+    }, err => console.warn('sb RT dados:', err));
+  }catch(e){ console.warn('sbRtLigar:', e); }
+}
+function sbRtDesligar(){
+  if(_sbRtItens){ try{ _sbRtItens(); }catch(e){} _sbRtItens = null; }
+  if(_sbRtDados){ try{ _sbRtDados(); }catch(e){} _sbRtDados = null; }
+}
+function sbRtAviso(){
+  _sbRtEm = new Date().toLocaleTimeString('pt-BR');
+  const el = document.getElementById('sb-rt');
+  if(el) el.innerHTML = '<span style="color:var(--vd)">\u25cf ao vivo</span>'
+    + '<span style="color:var(--tx2)"> \u00b7 ' + _sbItens.length + ' itens \u00b7 ' + _sbRtEm + '</span>';
+}
+
+// ── REABRIR uma RC já concluída ─────────────────────────────────
+// André, 02/12: "caso precise reabrir qualquer RC já concluída no status
+// B, criar uma opção dentro do módulo patec no card status B para que a
+// gente consiga reabrir."
+//
+// Sai a data de finalização e o desfecho; o Status de Tratamento fica
+// como está (ele pediu isso em separado), e fica registrado quem
+// reabriu e quando.
+async function sbReabrir(chave){
+  const m = _sbDados[chave] || {};
+  if(!String(m.finalizado||'').trim()){ alert('Este item não está concluído.'); return; }
+  const p = String(chave).split('|');
+  if(!confirm('Reabrir a RC ' + p[0] + ' item ' + (p[1]||'') + '?\n\n'
+    + 'Sai a data de finalização e a conclusão. O Status de Tratamento ('
+    + (m.status || 'em branco') + ') fica como está.\n'
+    + 'Fica registrado que foi você quem reabriu, com a data.')) return;
+  const quem = (typeof cpQuem === 'function' && cpQuem())
+    || (typeof _authPerfil !== 'undefined' && _authPerfil && (_authPerfil.colabNome || _authPerfil.nome))
+    || 'ADM';
+  const hoje = new Date().toISOString().slice(0,10);
+  _sbDados[chave] = Object.assign({}, m, { finalizado:'', destino:'', concluidoPor:'',
+    concluidoEm:'', reabertoPor:quem, reabertoEm:hoje });
+  sbRender();
+  try{
+    const db = getDB();
+    if(db) await db.collection('gov_sb').doc(String(chave).replace(/[|]/g,'_')).set(
+      Object.assign({}, _sbDados[chave], { chave:chave, ts:new Date().toISOString() }));
+    else alert('Sem conexão com a base: o item reabriu só nesta tela.');
+  }catch(e){
+    console.warn('sbReabrir:', e);
+    alert('Não consegui gravar a reabertura: ' + (e.message || e));
+  }
 }
 
 function sbRender(){
   const tbody = document.getElementById('sb-tbody');
   if(!tbody) return;
   if(!_sbItens.length){
-    tbody.innerHTML = '<tr><td colspan="13" style="text-align:center;color:var(--tx2);padding:1.5rem">Nenhum item cadastrado.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="14" style="text-align:center;color:var(--tx2);padding:1.5rem">Nenhum item cadastrado.</td></tr>';
     return;
   }
 
@@ -49239,12 +49625,16 @@ function sbRender(){
     <div class="kc"><div class="kn" style="color:var(--am)">${sbEmAberto}</div><div class="kl">Em Aberto<br><span style="font-size:10px;color:var(--vm);font-weight:600">${sbAtrasado} atrasado${sbAtrasado!==1?'s':''} · ${sbEmAberto-sbAtrasado} no prazo</span></div></div>
     <div class="kc"><div class="kn" style="color:var(--vd)">${sbConcluido}</div><div class="kl">Concluídos</div></div>
   `;
-  var _fabBase = _sbItens.filter(function(r){ return !(_sbDados[sbChave(r.rc,r.seq,r.op,r.item)]?.finalizado); });
+  // A tabela é a lista de trabalho: por padrão só o que está em aberto.
+  // Com "ver concluídos" marcado, os finalizados voltam — é lá que fica
+  // quem concluiu, quando e para onde (inclusive o que vem do Pedidos).
+  var _fabBase = _sbVerFinalizados ? _sbItens.slice()
+    : _sbItens.filter(function(r){ return !(_sbDados[sbChave(r.rc,r.seq,r.op,r.item)]?.finalizado); });
   var _fabMeta = _fabBase.map(function(r){
     var m=_sbDados[sbChave(r.rc,r.seq,r.op,r.item)]||{};
     var stt=m.status||'';
     var scalc=govCalcStatus(govCalcPrazo(stt, m.envio||''), m.finalizado||'');
-    return { r:r, statusPatec:'Status B', fila:_filaLevelPorStatus(stt), status:_govUrgStatusLabel(scalc), analista:(String(r.analista||'').trim()||'Lory') };
+    return { r:r, statusPatec:'Status B', fila:_filaLevelPorStatus(stt), status:_govUrgStatusLabel(scalc), analista:(String(r.analista||'').trim()||((r.dePedidos||m.dePedidos)?SBP_PATEC_ANALISTA:'Lory')) };
   });
   _govFabInit('gov-fsb', _fabMeta, sbRender);
   var _fabVis = _govFabFiltrar('gov-fsb', _fabMeta).map(function(x){ return x.r; });
@@ -49258,16 +49648,18 @@ function sbRender(){
     const prazo = govCalcPrazo(statusAtual, envio);
     const statusCalc = govCalcStatus(prazo, finalizado);
     return `<tr>
-      <td style="font-size:11px">${r.analista||'Lory'}</td>
+      <td style="font-size:11px">${r.analista || ((r.dePedidos || m.dePedidos) ? SBP_PATEC_ANALISTA : 'Lory')}</td>
       <td style="font-weight:700;color:var(--az)">${r.rc||'—'}</td>
       <td>${r.seq||'—'}</td>
       <td>${r.op||'—'}</td>
       <td>${r.item||'—'}</td>
+      <td style="font-size:11px">${sbCelTratando(m)}</td>
       <td style="font-size:11px">${statusAtual||'—'}</td>
       <td style="font-size:11px">${envio?fmtBR(envio):'—'}</td>
       <td style="font-size:11px;${prazo?'font-weight:600':'color:var(--tx2)'}">${prazo?fmtBR(prazo):'—'}</td>
       <td style="font-size:11px;${govCorStatus(statusCalc)}">${statusCalc||'—'}</td>
-      <td style="text-align:center"><button onclick="abrirHistoricoRC('${r.rc||''}')" title="Ver histórico de ações" style="background:var(--azc);border:1.5px solid var(--azm);border-radius:6px;padding:3px 8px;cursor:pointer;font-size:10px;font-weight:700;color:var(--azm);white-space:nowrap">📋 Histórico</button></td>
+      <td style="text-align:center;white-space:nowrap"><button onclick="abrirHistoricoRC('${r.rc||''}')" title="Ver histórico de ações" style="background:var(--azc);border:1.5px solid var(--azm);border-radius:6px;padding:3px 8px;cursor:pointer;font-size:10px;font-weight:700;color:var(--azm);white-space:nowrap">📋 Histórico</button>${
+        finalizado ? '<button onclick="sbReabrir(\'' + chave + '\')" title="Reabrir esta RC: sai a data de finalização e a conclusão, o Status de Tratamento fica como está" style="background:var(--amc,#fff6e0);border:1.5px solid var(--am);border-radius:6px;padding:3px 8px;cursor:pointer;font-size:10px;font-weight:700;color:var(--am);white-space:nowrap;margin-left:5px">\u27f3 Reabrir</button>' : ''}</td>
       <td style="font-size:11px">${finalizado&&finalizado!=='sim'?fmtBR(finalizado):finalizado==='sim'?'—':'—'}</td>
       <td style="font-size:11px;max-width:200px">${comentario||'—'}</td>
       <td style="font-size:11px">${(_radarDados||[]).find(x=>String(x.rc||'').trim()===String(r.rc||'').trim()&&x.grupo_merc)?.grupo_merc||'—'}</td>
