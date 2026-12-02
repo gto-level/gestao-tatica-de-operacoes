@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '02/12 20:05';
+var GTO_BUILD = '02/12 21:00';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -15537,6 +15537,32 @@ function acpStatusItem(rc, seq){
 }
 
 // ── a conta do dia ──────────────────────────────────────────────
+// Quantos PATEC a pessoa informou que abriu no dia.
+//
+// André, 02/12: "o abrir PATEC pode deixar um campo só; a conta não é
+// por fila (abrir PATEC idêntico não ou grupo de mercadoria
+// obrigatória), ele precisa apenas informar quantos PATEC abriu.
+// Quando eu subir um MAPA novo o sistema contabiliza as RCs que
+// saíram de cada fila."
+//
+// Então o informado virou UM número (declaradoAbrir). Os dias que já
+// foram informados por fila continuam valendo: a leitura soma os dois
+// formatos. Devolve null quando a pessoa não informou nada — zero é
+// uma resposta, "não respondeu" é outra.
+function acpAbrirDeclarado(g){
+  g = g || {};
+  if (g.declaradoAbrir !== undefined && g.declaradoAbrir !== null)
+    return Math.max(0, Math.round(+g.declaradoAbrir || 0));
+  var s = 0, tem = false;
+  ACP_ABRIR.forEach(function(f){
+    var v = (g.declarado || {})[f];
+    if (v === undefined || v === null) return;
+    tem = true;
+    s += Math.max(0, Math.round(+v || 0));
+  });
+  return tem ? s : null;
+}
+
 async function acpAvaliar(data){
   var dist = await _ctrlDistSalva(data);
   var mp = await _ctrlVivosAgora();
@@ -15593,17 +15619,19 @@ async function acpAvaliar(data){
   // o declarado e as justificativas do dia
   Object.keys(pessoas).forEach(function(k){
     var o = pessoas[k], g = _acpDia.pessoas[k] || { declarado:{}, just:{} };
+    // o informado é um número só; a conta POR FILA continua, mas ela é
+    // do sistema (o que saiu de cada fila no MAPA novo), não da pessoa
+    var _dAbr = acpAbrirDeclarado(g);
+    o.abrir.declarado = _dAbr === null ? 0 : _dAbr;
+    o.abrir.declarou = _dAbr !== null;
     ACP_ABRIR.forEach(function(f){
-      var n = Math.max(0, Math.round(+(g.declarado || {})[f] || 0));
-      o.abrir.declarado += n;
       var pf = o.abrir.porFila[f] || (o.abrir.porFila[f] = { distribuidos:0, saiu:0, declarado:0 });
-      pf.declarado = n;
+      var v = (g.declarado || {})[f];      // só os dias antigos têm isto
+      pf.declarado = Math.max(0, Math.round(+v || 0));
+      pf.declarou = (v !== undefined && v !== null);
       pf.bate = (pf.declarado === pf.saiu);
-      pf.declarou = !!(g.declarado || {})[f] || (g.declarado || {})[f] === 0;
     });
-    o.abrir.declarou = ACP_ABRIR.some(function(f){ return o.abrir.porFila[f].declarou; });
-    o.abrir.bate = o.abrir.declarou && ACP_ABRIR.every(function(f){
-      return !o.abrir.porFila[f].distribuidos || o.abrir.porFila[f].bate; });
+    o.abrir.bate = o.abrir.declarou && (o.abrir.declarado === o.abrir.saiu);
     var just = g.just || {};
     var marca = function(lista){
       lista.forEach(function(it){
@@ -15684,6 +15712,24 @@ async function acpSalvarJust(nome, chave, campo, valor){
   acpRecado(ok ? '<span style="color:var(--vd)">✔ guardado</span>'
                 : '<span style="color:var(--vm)">✗ a base recusou</span>');
   await acpDesenhar();
+}
+
+// Um número só: quantos PATEC a pessoa abriu no dia. O valor antigo
+// por fila é apagado junto, senão a leitura veria os dois e somaria.
+async function acpSalvarAbrir(nome, valor){
+  var dataAlvo = acpDataSel();
+  if (_acpDia.data !== dataAlvo) await acpCarregar(dataAlvo);
+  var k = cpNormNome(nome);
+  var g = _acpDia.pessoas[k] || (_acpDia.pessoas[k] = { declarado:{}, just:{} });
+  var t = String(valor == null ? '' : valor).trim();
+  if (t === '') delete g.declaradoAbrir;
+  else g.declaradoAbrir = Math.max(0, Math.round(+valor || 0));
+  g.declarado = {};
+  var ok = await acpGravar();
+  acpRecado(ok ? '<span style="color:var(--vd)">✔ guardado</span>'
+                : '<span style="color:var(--vm)">✗ a base recusou</span>');
+  await acpDesenhar();
+  return ok;
 }
 
 async function acpSalvarDeclarado(nome, fila, valor){
@@ -15886,17 +15932,19 @@ function acpBlocoPessoa(p, r){
   if (p.abrir.distribuidos || p.abrir.declarou) {
     h += '<div style="font-size:11.5px;font-weight:700;margin:.2rem 0 .4rem">Abrir PATEC</div>'
       + '<div style="font-size:10.5px;color:var(--tx2);line-height:1.6;margin-bottom:.5rem">'
-      + 'A abertura é automática e só aparece no MAPA do dia seguinte. Informe quantos você '
-      + 'abriu; quando o MAPA novo chegar, a coluna ao lado diz se bateu.'
+      + 'A abertura é automática e só aparece no MAPA do dia seguinte. O comprador informa '
+      + 'UM número — quantos PATEC abriu no total; a quebra por fila é o que o MAPA novo '
+      + 'mostrar que saiu de cada uma.'
       + (r.temMapa && !r.mapaCarregado
           ? ' <span style="color:var(--am)">O confronto está usando o MAPA de '
             + cpDataBR(r.mapaDe) + '.</span>' : '')
       + '</div>'
-      + '<div style="overflow:auto;margin-bottom:.9rem"><table><thead><tr><th>Fila</th>'
+      + '<div style="overflow:auto;margin-bottom:.5rem"><table><thead><tr><th>Fila</th>'
       +   '<th style="text-align:right">Distribuídos</th>'
-      +   '<th style="text-align:right">Quantos você abriu</th>'
-      +   '<th style="text-align:right">Saíram do MAPA</th><th>Confere?</th>'
+      +   '<th style="text-align:right">Saíram do MAPA</th>'
       + '</tr></thead><tbody>';
+    // 02/12 — a conta por fila é do SISTEMA (o que saiu no MAPA novo).
+    // A pessoa informa um número só, logo abaixo.
     ACP_ABRIR.forEach(function(f){
       var pf = p.abrir.porFila[f] || { distribuidos:0, saiu:0, declarado:0 };
       if (!pf.distribuidos && !pf.declarou) return;
@@ -15905,29 +15953,34 @@ function acpBlocoPessoa(p, r){
         +   (pf.distribuidos ? cpNum(pf.distribuidos)
                              : '<span style="color:var(--tx2);font-weight:500">—</span>')
         +   '</td>'
-        + '<td style="text-align:right">'
-        +   (podeEditar
-              ? '<input type="number" min="0" step="1" value="'
-                + (pf.declarou ? cpEsc(String(pf.declarado)) : '') + '"'
-                + ' placeholder="—" onchange="acpSalvarDeclarado(\'' + cpEsc(p.nome) + '\', \''
-                + f + '\', this.value)"'
-                + ' style="width:80px;text-align:right;font-size:11px;padding:3px 6px;'
-                + 'border:1px solid ' + (pf.declarou ? 'var(--vd)' : 'var(--brd)')
-                + ';border-radius:5px">'
-              : (pf.declarou ? cpNum(pf.declarado) : '—')) + '</td>'
-        + '<td style="text-align:right;font-weight:700">' + cpNum(pf.saiu) + '</td>'
-        + '<td style="font-size:10.5px;font-weight:700;color:'
-        +   (!pf.distribuidos ? 'var(--tx2)'
-              : (!pf.declarou ? 'var(--am)' : (pf.bate ? 'var(--vd)' : 'var(--vm)'))) + '">'
-        +   (!pf.distribuidos
-              ? 'informado — sem distribuição hoje'
-              : (!pf.declarou ? 'falta informar' : (pf.bate ? 'de acordo' : 'não bate')))
-        +   (pf.distribuidos && pf.declarou && !pf.bate
-                ? '<span style="font-weight:500;color:var(--tx2)"> · diferença de '
-                  + cpNum(Math.abs(pf.declarado - pf.saiu)) + '</span>' : '')
-        + '</td></tr>';
+        + '<td style="text-align:right;font-weight:700">' + cpNum(pf.saiu) + '</td></tr>';
     });
-    h += '</tbody></table></div>';
+    h += '</tbody></table></div>'
+      + '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;'
+      +   'margin-bottom:.9rem;font-size:11px">'
+      +   '<span style="color:var(--tx2)">Informou ter aberto</span>'
+      +   (podeEditar
+            ? '<input type="number" min="0" step="1" value="'
+              + (p.abrir.declarou ? cpEsc(String(p.abrir.declarado)) : '') + '"'
+              + ' placeholder="—" onchange="acpSalvarAbrir(\'' + cpEsc(p.nome) + '\', this.value)"'
+              + ' style="width:80px;text-align:right;font-size:11px;padding:3px 6px;'
+              + 'border:1px solid ' + (p.abrir.declarou ? 'var(--vd)' : 'var(--brd)')
+              + ';border-radius:5px">'
+            : '<strong>' + (p.abrir.declarou ? cpNum(p.abrir.declarado) : '—') + '</strong>')
+      +   '<span style="color:var(--tx2)">PATEC no total · saíram <strong>'
+      +     cpNum(p.abrir.saiu) + '</strong> do MAPA</span>'
+      +   '<span style="font-weight:700;color:'
+      +     (!p.abrir.distribuidos ? 'var(--tx2)'
+            : (!p.abrir.declarou ? 'var(--am)'
+              : (p.abrir.bate ? 'var(--vd)' : 'var(--vm)'))) + '">'
+      +     (!p.abrir.distribuidos
+              ? 'informado — sem distribuição hoje'
+              : (!p.abrir.declarou ? 'falta informar'
+                : (p.abrir.bate ? 'de acordo'
+                  : 'não bate · diferença de '
+                    + cpNum(Math.abs(p.abrir.declarado - p.abrir.saiu)))))
+      +   '</span>'
+      + '</div>';
   }
 
   // ── emissão e negociação: o que pede justificativa ──
@@ -18040,6 +18093,10 @@ async function fdpFolga(){
   await acpSalvarCampo(acpEuSou(), 'folga', !g.folga);
   await fdpRender();
 }
+async function fdpDeclararAbrir(n){
+  await acpSalvarAbrir(acpEuSou(), n);
+  await fdpRender();
+}
 async function fdpDeclararNeg(n){
   await acpSalvarCampo(acpEuSou(), 'declaradoNeg', Math.max(0, Math.round(+n || 0)));
   await fdpRender();
@@ -18051,13 +18108,8 @@ function fdpPendencias(p){
   var g = acpDe(p.nome), faltas = [];
   if (g.folga) return faltas;              // dia de folga não cobra nada
   if (!g.local) faltas.push('dizer onde você trabalhou hoje');
-  if (p.abrir.distribuidos) {
-    ACP_ABRIR.forEach(function(f){
-      var pf = p.abrir.porFila[f] || {};
-      if (pf.distribuidos && !pf.declarou)
-        faltas.push('informar quantos abriu em ' + mdStatusNome(f));
-    });
-  }
+  if (p.abrir.distribuidos && !p.abrir.declarou)
+    faltas.push('informar quantos PATEC você abriu');
   if (p.neg.meta && (g.declaradoNeg === undefined || g.declaradoNeg === null))
     faltas.push('informar quantas negociações você fez');
   // 25/11: o comentário RC por RC deixou de ser cobrado — "ele não
@@ -18634,8 +18686,7 @@ function fdpHtmlSemana(p, data){
   dias.forEach(function(d){
     var g = ((_acpSemana || {})[d] || {})[cpNormNome(p.nome)];
     if (!g) return;
-    var a = 0;
-    ACP_ABRIR.forEach(function(f){ a += Math.max(0, Math.round(+(g.declarado || {})[f] || 0)); });
+    var a = acpAbrirDeclarado(g) || 0;
     abrSem += a;
     negSem += Math.max(0, Math.round(+g.declaradoNeg || 0));
     if (a || g.declaradoNeg) diasDecl++;
@@ -18888,24 +18939,26 @@ async function fdpRender(){
               + 'tela compara com o que o MAPA mostrar.')
         + '</div>'
         + fdpAbertoHtml('patec', p.nome)
-        + '<div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:.7rem">';
-      ACP_ABRIR.forEach(function(f){
-        var pf = p.abrir.porFila[f] || { distribuidos:0, declarado:0, declarou:false };
-        h += '<div><label style="display:block;font-size:10px;color:var(--tx2);font-weight:700;'
-          + 'margin-bottom:4px">' + cpEsc(mdStatusNome(f).toUpperCase()) + ' · '
-          + (pf.distribuidos ? cpNum(pf.distribuidos) + ' distribuídos'
-                             : 'sem distribuição hoje') + '</label>'
-          + '<input type="number" min="0" step="1" value="'
-          +   (pf.declarou ? cpEsc(String(pf.declarado)) : '') + '" placeholder="quantos abriu"'
-          +   (fechado ? ' disabled' : '')
-          +   ' onchange="acpSalvarDeclarado(\'' + cpEsc(p.nome) + '\', \'' + f
-          +   '\', this.value).then(fdpRender)"'
-          +   ' style="width:150px;font-size:13px;padding:7px 10px;border:1.5px solid '
-          +   (pf.declarou ? 'var(--vd)' : (pf.distribuidos ? 'var(--vm)' : 'var(--brd)'))
-          +   ';border-radius:7px;font-weight:600">'
-          + '</div>';
-      });
-      h += '</div></div>';
+        // 02/12 — um campo só. A separação por fila (idêntico não /
+        // grupo de mercadoria obrigatório) é conta do sistema quando o
+        // MAPA novo chega, não pergunta para a pessoa.
+        + '<div style="margin-top:.7rem">'
+        +   '<label style="display:block;font-size:10px;color:var(--tx2);font-weight:700;'
+        +     'margin-bottom:4px">QUANTOS PATEC VOCÊ ABRIU HOJE'
+        +     (p.abrir.distribuidos ? ' · ' + cpNum(p.abrir.distribuidos) + ' distribuídos'
+                                    : ' · sem distribuição hoje') + '</label>'
+        +   '<input type="number" min="0" step="1" value="'
+        +     (p.abrir.declarou ? cpEsc(String(p.abrir.declarado)) : '') + '"'
+        +     ' placeholder="quantos você abriu"' + (fechado ? ' disabled' : '')
+        +     ' onchange="fdpDeclararAbrir(this.value)"'
+        +     ' style="width:200px;font-size:13px;padding:7px 10px;border:1.5px solid '
+        +     (p.abrir.declarou ? 'var(--vd)'
+                                : (p.abrir.distribuidos ? 'var(--vm)' : 'var(--brd)'))
+        +     ';border-radius:7px;font-weight:600">'
+        +   '<div style="font-size:10.5px;color:var(--tx2);margin-top:5px">'
+        +     'É o total, sem separar por fila. Quando o MAPA novo entrar, o sistema conta '
+        +     'sozinho quantas RCs saíram de cada uma.</div>'
+        + '</div></div>';
     }
 
     // ── Negociação: quantas fez ──
