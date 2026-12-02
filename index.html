@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '02/12 17:20';
+var GTO_BUILD = '02/12 18:05';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -25070,6 +25070,27 @@ function govupModelo(card){
   } catch (e) { console.warn('govupModelo:', e); }
 }
 
+// Onde está um pedido que não caiu em nenhum dos dois cards de
+// rejeite. Dizer só "não está" obriga a procurar na mão; o retrato da
+// medição já sabe responder.
+function govupOndeRejeite(ped){
+  try {
+    var m = (_rjsMed && _rjsMed.pedidos) ? _rjsMed.pedidos : {};
+    var o = m[ped];
+    if (o && typeof o === 'object') {
+      if (o.e) return ' — na medição ele está em status 8, mas com código de '
+        + 'eliminação, e a regra tira do rejeite';
+      if (String(o.s || '') !== '8') return ' — na medição ele está com status '
+        + (o.s || '—') + ', não 8';
+      return ' — está rejeitado na medição, mas não entrou em nenhum dos dois cards '
+        + '(confira o grupo de compras e o cockpit)';
+    }
+    if (o) return ' — está na medição, mas fora dos dois cards';
+    if (Object.keys(m).length) return ' — não aparece na medição de rejeitados';
+  } catch (e) {}
+  return '';
+}
+
 // ── a leitura, com conferência linha a linha ─────────────────────
 function govupLer(card, linhas){
   var t = govupTipo(card);
@@ -25097,15 +25118,33 @@ function govupLer(card, linhas){
   // o universo do card: só se atualiza o que está nele
   var doCard = {}, porPedido = {};
   if (t === 'rejeite') {
-    var base = [];
-    try {
-      base = (card === 'rejeitados')
-        ? rjLinhasItens(rjItens())
-        : rjsLinhasGrade((rjsMontar() || {}).linhas || []);
-    } catch (e0) { base = []; }
-    base.forEach(function(l){
-      var k = govupId(l.pedido);
-      if (k) porPedido[k] = l;
+    // 02/12 — mesma história dos cards de negociação (01/12): os dois
+    // cards de rejeite são a MESMA operação (motivo + conclusão) e
+    // gravam no mesmo lugar, pela chave do pedido. Recusar o que é do
+    // card vizinho só fazia o André separar planilha na mão — e, pior,
+    // o item ficava sem tratativa.
+    //
+    // André, 02/12: subiu 6 pedidos no Rejeitados Suporte e 5 voltaram
+    // com "não está neste card".
+    //
+    // O card aberto vem primeiro: pedido que está nos dois é tratado
+    // como sendo dele. Cada linha diz de onde é, e a prévia conta
+    // quantas vieram do vizinho.
+    var _fonteRej = {
+      rejeitados: function(){ return rjLinhasItens(rjItens()); },
+      rejsup:     function(){ return rjsLinhasGrade((rjsMontar() || {}).linhas || []); }
+    };
+    var _cardsRej = (GOVUP_TIPOS[t] || {}).cards || [card];
+    [card].concat(_cardsRej.filter(function(c){ return c !== card; })).forEach(function(c){
+      var base = [];
+      try { base = (_fonteRej[c] || function(){ return []; })() || []; } catch (e0) { base = []; }
+      base.forEach(function(l){
+        var k = govupId(l.pedido);
+        if (!k || porPedido[k]) return;
+        porPedido[k] = l;
+        r.cardDe = r.cardDe || {};
+        r.cardDe[k] = c;
+      });
     });
   } else {
     // 01/12 — o universo é o de TODOS os cards deste tipo, não só o do
@@ -25153,7 +25192,10 @@ function govupLer(card, linhas){
       vistas[ped] = 1;
       var alvo = porPedido[ped];
       if (!alvo) {
-        r.erros.push({ l:nl, msg:'pedido ' + pega(col.ped) + ' não está neste card' });
+        r.erros.push({ l:nl, msg:'pedido ' + pega(col.ped) + ' não está em '
+          + ((GOVUP_TIPOS[t] || {}).cards || []).map(function(c){
+              return govNomeCard(c) || c; }).join(' nem em ')
+          + govupOndeRejeite(ped) });
         continue;
       }
       var cj = govupConclusaoRejeite(pega(col.con));
@@ -25163,7 +25205,9 @@ function govupLer(card, linhas){
         continue;
       }
       var atual = rjTrat(alvo) || {};
+      var _cardRej = (r.cardDe || {})[ped] || card;
       r.linhas.push({ l:nl, chave:rjChaveTrat(alvo), rot:'Pedido ' + alvo.pedido,
+        card:_cardRej, outroCard:(_cardRej !== card),
         motivo:pega(col.mot), conclusao:cj.v,
         antesMotivo:atual.motivo || '', antesConclusao:atual.conclusao || '',
         mudaMotivo: pega(col.mot) !== (atual.motivo || ''),
@@ -25291,8 +25335,12 @@ function govupRenderPreview(card){
       + cpNum(_nViz) + ' linha(s) deste arquivo são de outro card do mesmo grupo ('
       + Object.keys(_viz).map(function(k2){
           return cpNum(_viz[k2]) + ' em ' + cpEsc(govNomeCard(k2)); }).join(', ')
-      + '). Elas são atualizadas lá — a planilha da distribuição traz os dois juntos, '
-      + 'então não precisa separar.</div>';
+      + '). Elas são atualizadas lá — '
+      + (r.tipo === 'rejeite'
+           ? 'os dois cards de rejeite gravam motivo e conclusão no mesmo lugar, pela chave '
+             + 'do pedido'
+           : 'a planilha da distribuição traz os dois juntos')
+      + ', então não precisa separar.</div>';
   }
   if (r.erros.length) {
     h += '<div style="border:1.5px solid var(--vm);background:var(--vmc);border-radius:9px;'
@@ -25356,7 +25404,10 @@ async function govupAplicar(card){
     return x.mudaComentario || x.mudaConclusao || x.mudaData || x.mudaMotivo;
   });
   if (!muda.length) return;
+  var _fora = muda.filter(function(x){ return x.outroCard; }).length;
   if (!confirm('Aplicar ' + muda.length + ' mudança(s) em ' + govNomeCard(card) + '?\n\n'
+      + (_fora ? _fora + ' dela(s) são de itens do card vizinho do mesmo grupo — '
+                 + 'são atualizadas lá.\n\n' : '')
       + 'É o mesmo que atualizar uma a uma no dash.')) return;
   var st = document.getElementById('govup-status');
   var n = 0;
