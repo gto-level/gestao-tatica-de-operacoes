@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '03/12 15:20';
+var GTO_BUILD = '03/12 16:40';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -28681,6 +28681,155 @@ async function sbpConcluir(chave, valor){
     + sbpRecadoPatec(rp);
 }
 
+// ── CONFERIR A PONTE COM O PATEC (03/12) ────────────────────────
+// André: "preciso saber se a implementação que foi feita entre o
+// módulo pedido e PATEC está funcionando, parece que não está."
+//
+// Em vez de responder "está sim", a tela vai lá ver: lê a lista do
+// Status B do PATEC (config/sb_itens) e o documento de cada item
+// (gov_sb) na base do ADLV, e diz item a item o que achou. O que
+// faltar pode ser reenviado por um botão.
+var _sbpConf = null;
+
+async function sbpConferir(){
+  var el = document.getElementById('sbp-status');
+  if (el) el.innerHTML = '⏳ conferindo item a item no Status B do PATEC...';
+  try {
+    if (!_sbp.carregado) await sbpCarregar();
+    var lista = sbpLista();
+    if (!lista.length) {
+      if (el) el.innerHTML = '<span style="color:var(--tx2)">Não há item neste card para '
+        + 'conferir.</span>';
+      return;
+    }
+    var db = getDBUsuarios();
+    if (!db) {
+      if (el) el.innerHTML = '<span style="color:var(--vm)">✗ Não consegui abrir a base do '
+        + 'PATEC.</span>';
+      return;
+    }
+    var doc = await db.collection('config').doc('sb_itens').get();
+    var d = (doc.exists ? doc.data() : null) || {};
+    var la = {};
+    (d.itens || []).forEach(function(x){
+      la[[x.rc, x.seq, x.op, x.item].map(function(v){
+        return String(v == null ? '' : v).trim(); }).join('|')] = x;
+    });
+    var remov = {};
+    (Array.isArray(d.removidos) ? d.removidos : []).forEach(function(k){ remov[k] = 1; });
+
+    var r = { ts:new Date().toISOString(), total:lista.length,
+              naLista:[], faltam:[], removidos:[], semDoc:[], semNome:[], concluidosLa:[] };
+    for (var i = 0; i < lista.length; i++) {
+      var it = lista[i];
+      var ch = sbpChavePatec(it);
+      var alvo = { chave:ch, rc:it.rc, seq:it.seq, oport:it.oport, itemOp:it.itemOp,
+                   enviadoPor:it.enviadoPor || '', conclusao:it.conclusao || '' };
+      if (!la[ch]) {
+        if (remov[ch]) r.removidos.push(alvo); else r.faltam.push(alvo);
+        continue;
+      }
+      r.naLista.push(alvo);
+      // o documento do item: é ele que carrega AG. TRATAMENTO, quem
+      // mandou e a data de recebimento
+      try {
+        var g = await db.collection('gov_sb').doc(sbpDocPatec(ch)).get();
+        var gd = (g.exists ? g.data() : null) || {};
+        alvo.status = gd.status || '';
+        alvo.finalizado = gd.finalizado || '';
+        alvo.enviadoLa = gd.enviadoPor || '';
+        if (!g.exists) r.semDoc.push(alvo);
+        else if (!gd.enviadoPor) r.semNome.push(alvo);
+        if (gd.finalizado) r.concluidosLa.push(alvo);
+      } catch (e) { alvo.erro = String((e && e.message) || e); r.semDoc.push(alvo); }
+    }
+    _sbpConf = r;
+    gpRender();
+  } catch (e) {
+    if (el) el.innerHTML = '<span style="color:var(--vm)">✗ não consegui conferir: '
+      + cpEsc((e && e.message) || e) + '</span>';
+  }
+}
+
+// o que está quebrado na ponte: não chegou, foi excluído lá, ou está
+// na lista sem o documento do item (esse é o que não aparece com
+// AG. AÇÃO). Os três se resolvem do mesmo jeito: reenviando.
+function sbpPendentes(){
+  if (!_sbpConf) return [];
+  var vistos = {}, out = [];
+  [].concat(_sbpConf.faltam, _sbpConf.removidos, _sbpConf.semDoc).forEach(function(x){
+    if (!x || vistos[x.chave]) return;
+    vistos[x.chave] = 1; out.push(x);
+  });
+  return out;
+}
+
+// manda de novo o que está quebrado
+async function sbpReenviar(){
+  var pend = sbpPendentes();
+  if (!pend.length) return;
+  var el = document.getElementById('sbp-status');
+  if (el) el.innerHTML = '⏳ reenviando...';
+  var foram = 0, falhou = 0, ultimo = '';
+  for (var i = 0; i < pend.length; i++) {
+    var ch = pend[i].chave;
+    var it = null;
+    sbpLista().forEach(function(x){ if (sbpChavePatec(x) === ch) it = x; });
+    if (!it) continue;
+    var o = _sbp.itens[it.chave];
+    var res = await sbpEnviarPatec(o || it);
+    if (res.ok) { foram++; if (o) { o.patecOk = true; o.patecErro = ''; } }
+    else { falhou++; ultimo = res.erro; if (o) { o.patecOk = false; o.patecErro = res.erro; } }
+  }
+  if (foram) await sbpGravar();
+  if (el) el.innerHTML = (foram ? '<span style="color:var(--vd)">✓ ' + cpNum(foram)
+      + ' item(ns) enviados para o Status B do PATEC.</span> ' : '')
+    + (falhou ? '<span style="color:var(--vm)">✗ ' + cpNum(falhou) + ' falharam ('
+      + cpEsc(ultimo) + ').</span>' : '');
+  await sbpConferir();
+}
+
+function gpHtmlSBPatecConf(){
+  var r = _sbpConf;
+  if (!r) return '';
+  var ok = r.naLista.length - r.semDoc.length;
+  var cor = (r.faltam.length || r.semDoc.length) ? 'var(--vm)'
+          : (r.removidos.length ? 'var(--am)' : 'var(--vd)');
+  var h = '<div style="border:1.5px solid ' + cor + ';border-radius:10px;padding:.7rem .9rem;'
+    + 'margin-bottom:.7rem;font-size:11.5px;line-height:1.8">'
+    + '<div style="font-weight:700;color:' + cor + '">'
+    +   (r.faltam.length || r.semDoc.length ? '✗ A ponte NÃO está completa'
+                                            : '✓ A ponte está funcionando')
+    +   ' — conferido agora na base do PATEC ('
+    +   cpEsc(new Date(r.ts).toLocaleTimeString('pt-BR')) + ')</div>'
+    + '<div><strong>' + cpNum(ok) + ' de ' + cpNum(r.total) + '</strong> item(ns) deste card '
+    +   'estão no Status B do módulo PATEC, com o documento do item criado.</div>';
+  if (r.faltam.length)
+    h += '<div style="color:var(--vm)">✗ <strong>' + cpNum(r.faltam.length) + '</strong> não '
+      + 'estão lá: ' + r.faltam.slice(0, 8).map(function(x){ return cpEsc(x.rc); }).join(', ')
+      + (r.faltam.length > 8 ? ' e mais ' + cpNum(r.faltam.length - 8) : '') + '.</div>';
+  if (r.removidos.length)
+    h += '<div style="color:var(--am)">⚠ <strong>' + cpNum(r.removidos.length) + '</strong> '
+      + 'está(ão) na lista de EXCLUÍDOS do Status B do PATEC — alguém tirou de lá.</div>';
+  if (r.semDoc.length)
+    h += '<div style="color:var(--vm)">✗ <strong>' + cpNum(r.semDoc.length) + '</strong> '
+      + 'está(ão) na lista de lá mas sem o documento do item, então não aparecem com '
+      + 'AG. AÇÃO.</div>';
+  var _pend = sbpPendentes().length;
+  if (_pend)
+    h += '<div style="margin-top:4px"><button class="btn btn-s" onclick="sbpReenviar()">'
+      + '↗ Reenviar os ' + cpNum(_pend) + ' item(ns) que estão fora</button></div>';
+  if (r.semNome.length)
+    h += '<div style="color:var(--am)">⚠ <strong>' + cpNum(r.semNome.length) + '</strong> '
+      + 'estão lá sem o nome de quem enviou — são os que vieram pelo botão '
+      + '"Trazer os já concluídos": o Status B antigo não guardava quem concluiu, então não '
+      + 'há de onde tirar esse nome. Os que entrarem daqui para a frente levam o nome.</div>';
+  if (r.concluidosLa.length)
+    h += '<div style="color:var(--tx2)">' + cpNum(r.concluidosLa.length) + ' já está(ão) '
+      + 'concluído(s) no PATEC.</div>';
+  return h + '</div>';
+}
+
 function sbpExportar(){
   var l = sbpLista();
   if (!l.length) { alert('Nada para exportar ainda.'); return; }
@@ -28714,6 +28863,9 @@ function gpHtmlSBPatec(){
     +   '<button class="btn btn-s" onclick="sbpImportarHistorico()" '
     +     'title="Varre os dias já gravados do Status B e traz para cá tudo que foi '
     +     'concluído como PATEC">⟲ Trazer os já concluídos</button>'
+    +   '<button class="btn btn-s" onclick="sbpConferir()" '
+    +     'title="Vai à base do módulo PATEC e confere, item a item, se cada um deste card '
+    +     'chegou ao Status B de lá">🔗 Conferir a ponte com o PATEC</button>'
     +   (lista.length ? '<button class="btn btn-s" onclick="sbpExportar()">⬇ Baixar Excel</button>' : '')
     +   '<button class="btn btn-s" onclick="sbpVerFeitos(' + (_sbpVerFeitos ? 'false' : 'true') + ')">'
     +     (_sbpVerFeitos ? '👁 só os em aberto' : '👁 ver os concluídos') + '</button>'
@@ -28732,7 +28884,8 @@ function gpHtmlSBPatec(){
             + (_sbp.atualizadoPor ? ' por ' + cpEsc(_sbp.atualizadoPor) : '') + '.'
           : '')
     + '</div>'
-    + '<div id="sbp-status" style="font-size:11.5px;margin-bottom:.6rem;min-height:14px"></div>';
+    + '<div id="sbp-status" style="font-size:11.5px;margin-bottom:.6rem;min-height:14px"></div>'
+    + gpHtmlSBPatecConf();
   if (!lista.length) {
     h += '<div style="font-size:12px;color:var(--tx2)">'
       + (feitos.length
@@ -86171,36 +86324,67 @@ function apArq(k){
   try { return (_aagArq && _aagArq[k]) || null; } catch (e) { return null; }
 }
 
-// os fornecedores de cada item, direto do backlog
-function apIndiceBacklog(){
-  var out = { ok:false, erro:'', porItem:{}, linhas:0, nome:'', quando:'',
-              semValor:false, semFat:false, semSap:false };
+// De onde saem os fornecedores. Duas fontes, nesta ordem:
+//
+//   1. o BACKLOG cru do Montar base (_aagArq.backlog), que fica
+//      guardado no Firebase e volta sozinho;
+//   2. a BASE MONTADA do Upload Backlog (_bkDados), que o dash carrega
+//      na abertura — ela já traz Q18 e STATUS_FORNECIMENTO resolvidos.
+//
+// André, 03/12: "sempre que eu subir a base, os dados deverão [estar]
+// no Análise Abrir PATEC e na Saúde da Carteira; hoje quando salvo, o
+// Análise Abrir PATEC perde os dados." Com as duas fontes, se uma não
+// estiver na memória a outra responde — e a tela diz qual foi usada.
+function apFonteFornecedores(){
   var bk = apArq('backlog');
-  if (!bk || !(bk.linhas || []).length) {
-    out.erro = 'o Backlog não está carregado no Montar base';
+  if (bk && (bk.linhas || []).length)
+    return { tipo:'montar', rotulo:'Backlog do Montar base', cab:bk.cab || [],
+             linhas:bk.linhas, nome:bk.nome || '', quando:bk.quando || '' };
+  try {
+    if (_bkDados && (_bkDados.rows || []).length)
+      return { tipo:'upload', rotulo:'base montada do Upload Backlog',
+               cab:_bkDados.headers || [], linhas:_bkDados.rows,
+               nome:_bkDados.arquivo || '', quando:_bkDados.dt || '' };
+  } catch (e) {}
+  return null;
+}
+
+// os fornecedores de cada item
+function apIndiceBacklog(){
+  var out = { ok:false, erro:'', porItem:{}, linhas:0, nome:'', quando:'', fonte:'', rotulo:'',
+              semValor:false, semFat:false, semSap:false, temQ18:false, temStatus:false };
+  var f = apFonteFornecedores();
+  if (!f) {
+    out.erro = 'não achei a base de fornecedores: nem o Backlog do Montar base nem a base '
+             + 'montada do Upload Backlog estão carregadas';
     return out;
   }
+  out.fonte = f.tipo; out.rotulo = f.rotulo;
   var c = {
-    rc:  aagCol(bk.cab, ['RC']),            seq: aagCol(bk.cab, ['SEQ']),
-    op:  aagCol(bk.cab, ['NUMERO_OPORTUNIDADE']),
-    iop: aagCol(bk.cab, ['ITEM_OPORTUNIDADE']),
-    fatMin: aagCol(bk.cab, ['FATURAMENTO_MINIMO']),
-    vpf: aagCol(bk.cab, ['VALOR_PEDIDOFINAL','VALOR_PEDIDO_RELATORIO','VALOR_PEDIDO_FINAL']),
-    idSap: aagCol(bk.cab, ['ID_SAP_FORNECEDOR']),
-    cnpj:  aagCol(bk.cab, ['CNPJ']),
-    pos:   aagCol(bk.cab, ['POSICAO_FORNECEDOR']),
-    forn:  aagCol(bk.cab, ['NOME_FORNECEDOR'])
+    rc:  aagCol(f.cab, ['RC']),  seq: aagCol(f.cab, ['SEQ']),
+    op:  aagCol(f.cab, ['NUMERO_OPORTUNIDADE','OPORTUNIDADE']),
+    iop: aagCol(f.cab, ['ITEM_OPORTUNIDADE','ITEM OP','ITEM_OP']),
+    fatMin: aagCol(f.cab, ['FATURAMENTO_MINIMO']),
+    vpf: aagCol(f.cab, ['VALOR_PEDIDOFINAL','VALOR_PEDIDO_RELATORIO','VALOR_PEDIDO_FINAL']),
+    idSap: aagCol(f.cab, ['ID_SAP_FORNECEDOR']),
+    cnpj:  aagCol(f.cab, ['CNPJ']),
+    pos:   aagCol(f.cab, ['POSICAO_FORNECEDOR']),
+    forn:  aagCol(f.cab, ['NOME_FORNECEDOR']),
+    // só a base montada tem estas três — quando existem, valem, porque
+    // são exatamente o que a montagem resolveu
+    q18:    aagCol(f.cab, ['Q18']),
+    stForn: aagCol(f.cab, ['STATUS_FORNECIMENTO']),
+    ajuste: aagCol(f.cab, ['AJUSTE_STATUS']),
+    seg:    aagCol(f.cab, ['SEGMENTO_FAMILIA'])
   };
   var faltam = ['rc','seq','op','iop'].filter(function(k){ return c[k] === -1; });
   if (faltam.length) {
-    out.erro = 'o Backlog não tem as colunas: ' + faltam.join(', ');
+    out.erro = 'a ' + f.rotulo + ' não tem as colunas: ' + faltam.join(', ');
     return out;
   }
-  // a mesma régua de centavos da montagem: coluna sem casa decimal veio
-  // em centavos e é dividida por 100
-  var escPed = aagEscalaColuna(bk.linhas, c.vpf);
-  var escFat = aagEscalaColuna(bk.linhas, c.fatMin);
-  bk.linhas.forEach(function(l){
+  var escPed = aagEscalaColuna(f.linhas, c.vpf);
+  var escFat = aagEscalaColuna(f.linhas, c.fatMin);
+  f.linhas.forEach(function(l){
     var rc = aagId(l[c.rc]);
     if (!rc) return;
     var o = { rc:rc, seq:aagId(l[c.seq]), op:aagId(l[c.op]), iop:aagId(l[c.iop]),
@@ -86209,15 +86393,57 @@ function apIndiceBacklog(){
       forn:  c.forn  === -1 ? '' : aagTxt(l[c.forn]),
       pos:   c.pos   === -1 ? '' : aagTxt(l[c.pos]),
       fatMin:    c.fatMin === -1 ? 0 : aagNum(l[c.fatMin]) / escFat.div,
-      vlrPedido: c.vpf    === -1 ? 0 : aagNum(l[c.vpf])    / escPed.div };
+      vlrPedido: c.vpf    === -1 ? 0 : aagNum(l[c.vpf])    / escPed.div,
+      q18Linha:  c.q18    === -1 ? null : aagTxt(l[c.q18]),
+      segLinha:  c.seg    === -1 ? '' : aagTxt(l[c.seg]),
+      stLinha:   (function(){
+        if (c.ajuste !== -1 && aagTxt(l[c.ajuste])) return aacLetrasDoTexto(aagTxt(l[c.ajuste]));
+        if (c.stForn !== -1 && aagTxt(l[c.stForn])) return aacLetrasDoTexto(aagTxt(l[c.stForn]));
+        return null;
+      })() };
     var ch = [o.rc, o.seq, o.op, o.iop].join('|');
     (out.porItem[ch] = out.porItem[ch] || []).push(o);
     out.linhas++;
   });
   out.ok = true;
-  out.nome = bk.nome || '';
-  out.quando = bk.quando || '';
+  out.nome = f.nome; out.quando = f.quando;
   out.semValor = c.vpf === -1; out.semFat = c.fatMin === -1; out.semSap = c.idSap === -1;
+  out.temQ18 = c.q18 !== -1; out.temStatus = c.stForn !== -1 || c.ajuste !== -1;
+  return out;
+}
+
+// ── IDAS AO MERCADO ─────────────────────────────────────────────
+// André, 03/12: "vamos precisar add uma coluna nova IDAS AO MERCADO —
+// esse dado você vai precisar puxar do upload do levelboard, coluna AM
+// (Qtd idas Level)."
+//
+// O levelboard não fica guardado no Firebase (é um upload do dia), então
+// quando ele não está na memória eu caio na coluna "Idas ao mercado" do
+// próprio mapa, que é a mesma medida. A tela diz de onde veio.
+function apIndiceIdas(){
+  var out = { ok:false, fonte:'', por4:{}, por3:{}, n:0 };
+  var lv = apArq('level');
+  if (!lv || !(lv.linhas || []).length) return out;
+  var c = { rc:aagCol(lv.cab, ['RC']), seq:aagCol(lv.cab, ['SEQ']),
+            op:aagCol(lv.cab, ['NUMERO_OPORTUNIDADE','OPORTUNIDADE']),
+            iop:aagCol(lv.cab, ['ITEM_OPORTUNIDADE','ITEM OP']),
+            idas:aagCol(lv.cab, ['QTD_IDAS_LEVEL','QTD IDAS LEVEL','IDAS_LEVEL']) };
+  if (c.rc === -1 || c.idas === -1) return out;
+  lv.linhas.forEach(function(l){
+    var rc = aagId(l[c.rc]);
+    if (!rc) return;
+    var v = aagTxt(l[c.idas]);
+    if (v === '') return;
+    var seq = c.seq === -1 ? '' : aagId(l[c.seq]);
+    var k3 = rc + '|' + seq;
+    var k4 = k3 + '|' + (c.op === -1 ? '' : aagId(l[c.op]))
+                 + '|' + (c.iop === -1 ? '' : aagId(l[c.iop]));
+    if (out.por4[k4] === undefined) out.por4[k4] = v;
+    if (out.por3[k3] === undefined) out.por3[k3] = v;
+    out.n++;
+  });
+  out.ok = out.n > 0;
+  out.fonte = 'levelboard';
   return out;
 }
 
@@ -86250,6 +86476,8 @@ function apStatusForn(item, l){
       if (aj && aj.letra) return aj.letra;
     }
   } catch (e) {}
+  // a base montada já carrega o status da família na linha
+  if (l.stLinha !== null && l.stLinha !== undefined && l.stLinha !== '') return l.stLinha;
   var f = _apFam.r;
   if (!f || !f.temBase || f.semIndice || !f.recorteCheio) return '';
   if (!item.familia || !l.idSap) return '';
@@ -86279,8 +86507,14 @@ function apMotivo(k){
 // parecer. item = a linha do mapa (dela vêm família e segmento);
 // l = a linha do fornecedor no backlog.
 function apBloqueioLinha(item, l, q18){
-  if (q18 && q18.mapa[aagChaveSap(l.idSap)]) return 'q18';
-  if (aagSegEntraNaRegra(item.segmento) && aagStatusBloqueia(apStatusForn(item, l))) return 'fam';
+  // a linha da base montada já traz a Q18 resolvida; a do backlog cru
+  // não, e aí vale o índice da planilha do Montar base
+  var imped = (l.q18Linha !== null && l.q18Linha !== undefined)
+    ? aagIgual(l.q18Linha, 'Impedido')
+    : !!(q18 && q18.mapa[aagChaveSap(l.idSap)]);
+  if (imped) return 'q18';
+  var seg = l.segLinha || item.segmento;
+  if (aagSegEntraNaRegra(seg) && aagStatusBloqueia(apStatusForn(item, l))) return 'fam';
   if (l.vlrPedido > AAG_DPV_LIMITE) return 'dpv';
   if (l.fatMin > l.vlrPedido) return 'fatmin';
   return '';
@@ -86291,8 +86525,10 @@ function apAnalisar(){
   var base = apBase();
   var bk = apIndiceBacklog();
   var q18 = apIndiceQ18();
+  var idas = apIndiceIdas();
   var out = { itens:[], liberar:[], manter:[], sem:[], total:base.length,
-              bk:bk, q18:q18, fam:_apFam, motivos:{}, por3:0 };
+              bk:bk, q18:q18, idas:idas, fam:_apFam, motivos:{}, por3:0,
+              idasDoMapa:0, idasDoLevel:0 };
   // índice por RC+item+oportunidade, para o caso de o item da OP faltar
   // em um dos dois lados
   var p3 = {};
@@ -86314,6 +86550,18 @@ function apAnalisar(){
     var o = { r:r, chave:ch, fila:apFilaDe(r), familia:item.familia, segmento:item.segmento,
               fornecedores:(g || []).length, vivos:0, motivos:{}, veredito:'', porque:'',
               lista:(g || []) };
+    // idas ao mercado: o levelboard primeiro (coluna AM), o mapa como
+    // reserva — o levelboard não fica guardado entre as sessões
+    var _k3 = item.rc + '|' + item.seq;
+    var _iv = idas.por4[ch];
+    if (_iv === undefined) _iv = idas.por3[_k3];
+    if (_iv !== undefined && _iv !== '') { o.idas = _iv; o.idasFonte = 'levelboard'; out.idasDoLevel++; }
+    else {
+      var _im = Number(r.idas || 0);
+      o.idas = _im ? String(_im) : '';
+      o.idasFonte = o.idas ? 'mapa' : '';
+      if (o.idas) out.idasDoMapa++;
+    }
     if (!bk.ok || !g || !g.length) {
       o.veredito = 'sem'; out.sem.push(o); out.itens.push(o); return;
     }
@@ -86425,7 +86673,7 @@ function apDesenharVeredito(a){
     +   apCard('manter', '🔵', 'Seguir para PATEC', a.manter.length, 'var(--az)', 'var(--azc)',
              pct(a.manter.length) + '% dos itens · pelo menos um fornecedor de pé')
     +   apCard('sem', '⚪', 'Sem base de fornecedores', a.sem.length, 'var(--tx2)', 'var(--cin)',
-             'o Backlog do Montar base não tem linha para estes itens')
+             'a base de fornecedores não tem linha para estes itens')
     +   apCard('tudo', '📦', 'Itens nas duas filas', a.total, 'var(--azm)', '#fff',
              'o recorte do mapa que esta aba analisa')
     + '</div></div>';
@@ -86547,6 +86795,7 @@ var AP_COLS = [
   { t:'Saúde',           v:function(o){
       var f = null; SC_SAUDE.forEach(function(x){ if (!f && x.f(o.r)) f = x; });
       return f ? f.t : ''; } },
+  { t:'Idas ao mercado', v:function(o){ return o.idas === '' ? '' : Number(o.idas) || o.idas; } },
   { t:'Fornecedores',    v:function(o){ return o.fornecedores; } },
   { t:'Aproveitáveis',   v:function(o){ return o.veredito === 'sem' ? '' : o.vivos; } },
   { t:'Veredito',        v:function(o){
@@ -86614,8 +86863,11 @@ function apDesenhar(){
     } catch (e) {}
     fonte.innerHTML = apNum(a.total) + ' item(ns) nas duas filas'
       + (dt ? ' · ' + apEsc(dt) : '')
-      + ' · backlog com <b>' + apNum(a.bk.linhas) + '</b> linha(s)'
-      + ' · Q18 com <b>' + apNum(a.q18.n) + '</b> impedido(s)';
+      + (a.bk.ok
+          ? ' · ' + apEsc(a.bk.rotulo) + ' com <b>' + apNum(a.bk.linhas) + '</b> linha(s)'
+            + (a.bk.quando ? ' (' + apEsc(new Date(a.bk.quando).toLocaleString('pt-BR')) + ')' : '')
+          : '')
+      + (a.q18.ok ? ' · Q18 com <b>' + apNum(a.q18.n) + '</b> impedido(s)' : '');
   }
 
   // o que a tela precisa dizer antes de o André confiar no número
@@ -86629,17 +86881,30 @@ function apDesenhar(){
       p.push('<span style="color:var(--am)">⚠ O mapa de hoje não tem nenhum item nas filas '
         + 'de abrir PATEC' + (_apFila ? ' (com este filtro de fila)' : '') + '.</span>');
     if (!a.bk.ok)
-      p.push('<span style="color:var(--vm)">✗ ' + apEsc(a.bk.erro) + ' — e é dele que vêm os '
-        + 'fornecedores de cada item. Suba o Backlog em <strong>Montar base</strong> e volte '
+      p.push('<span style="color:var(--vm)">✗ ' + apEsc(a.bk.erro) + '. Suba o Backlog em '
+        + '<strong>Montar base</strong> (ou a base montada no Upload Backlog) e volte '
         + 'aqui.</span>');
     else if (a.sem.length)
       p.push('<span style="color:var(--am)">⚠ ' + apNum(a.sem.length) + ' item(ns) das filas '
-        + 'não têm nenhuma linha de fornecedor no Backlog — eles ficam no card '
-        + '"Sem base de fornecedores", fora do veredito.</span>');
-    if (a.bk.ok && !a.q18.ok)
+        + 'não têm nenhuma linha de fornecedor na ' + apEsc(a.bk.rotulo) + ' — eles ficam no '
+        + 'card "Sem base de fornecedores", fora do veredito.</span>');
+    if (a.bk.ok && !a.q18.ok && !a.bk.temQ18)
       p.push('<span style="color:var(--vm)">✗ A Q18 não está carregada no Montar base — a '
         + 'condição "fornecedor impedido" não está valendo, e ela costuma ser a que mais '
         + 'tira item.</span>');
+    if (a.bk.ok && a.bk.fonte === 'upload')
+      p.push('<span style="color:var(--tx2)">A base de fornecedores veio do <strong>Upload '
+        + 'Backlog</strong> (a base montada), que já traz a Q18 e o status da família '
+        + 'resolvidos. Se o Backlog do Montar base estiver carregado, ele tem preferência.'
+        + '</span>');
+    if (a.total && !a.idas.ok)
+      p.push('<span style="color:var(--tx2)">As <strong>idas ao mercado</strong> estão vindo '
+        + 'do mapa (' + apNum(a.idasDoMapa) + ' item(ns)): o levelboard não fica guardado '
+        + 'entre as sessões. Suba o levelboard no Montar base para a coluna AM valer.</span>');
+    else if (a.idas.ok)
+      p.push('<span style="color:var(--tx2)">Idas ao mercado: <strong>'
+        + apNum(a.idasDoLevel) + '</strong> item(ns) pelo levelboard (coluna AM)'
+        + (a.idasDoMapa ? ' e ' + apNum(a.idasDoMapa) + ' pelo mapa' : '') + '.</span>');
     if (a.bk.ok && (a.bk.semValor || a.bk.semFat || a.bk.semSap)) {
       var _f = [];
       if (a.bk.semSap)   _f.push('ID_SAP_FORNECEDOR (sem ela a Q18 e a família não cruzam)');
@@ -86752,6 +87017,13 @@ async function apGarantir(){
     if ((!apArq('backlog') || !apArq('q18')) && typeof aagCarregarGuardadas === 'function')
       await aagCarregarGuardadas();
   } catch (e) {}
+  // a base montada do Upload Backlog é a segunda fonte: ela também vem
+  // do Firebase e é o que segura a tela quando o Montar base não foi
+  // aberto nesta sessão
+  try {
+    if (!apFonteFornecedores() && typeof bkCarregarFirebase === 'function')
+      await bkCarregarFirebase();
+  } catch (e) {}
   try { if (typeof _govUrgGarantirDados === 'function') await _govUrgGarantirDados(); } catch (e) {}
   try { if (typeof aacAjusteCarregar === 'function') await aacAjusteCarregar(true); } catch (e) {}
   await apCarregarFamilias();
@@ -86760,7 +87032,8 @@ async function apGarantir(){
 async function apAbrir(){
   apDesenhar();
   var temMapa = (typeof _radarDados !== 'undefined' && _radarDados && _radarDados.length);
-  if (temMapa && apArq('backlog') && apArq('q18') && _apFam.carregado) return;
+  var temForn = !!apFonteFornecedores();
+  if (temMapa && temForn && apArq('q18') && _apFam.carregado) return;
   var av = document.getElementById('ap-aviso');
   if (av) av.innerHTML = '<div style="font-size:11px;color:var(--tx2);margin-top:.7rem">'
     + '⏳ buscando o mapa, o backlog e a Q18 do Montar base...</div>';
