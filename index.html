@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '03/12 22:00';
+var GTO_BUILD = '03/12 23:20';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -6994,6 +6994,8 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--azm);box
             <button class="btn btn-p" onclick="aagProcessar()">⚙️ Montar tudo</button>
             <button class="btn btn-s" onclick="aagConferir()">🔍 Conferir leitura</button>
             <button class="btn btn-s" onclick="aagExportar()">⬇ Analista Automático</button>
+            <button class="btn btn-s" onclick="aagConferirFirebase()"
+              title="Vai ao Firebase e confere, base por base, se o que está guardado é o que as outras máquinas vão ler">☁ Conferir o Firebase</button>
             <button class="btn btn-s" onclick="aagLimpar()">✕ Limpar arquivos</button>
             <div id="aag-status" style="font-size:12px;flex:1;min-width:200px"></div>
           </div>
@@ -55785,10 +55787,21 @@ async function aagGuardar(chave){
     }
     var n = Math.ceil(linhas.length / AAG_BLOCO);
     meta.blocos = n; r.blocos = n;
-    for (var i = 0; i < n; i++) {
-      await db.collection('aag_blocos').doc(chave + '_' + i)
-        .set({ i:i, linhas: linhas.slice(i * AAG_BLOCO, (i + 1) * AAG_BLOCO) });
+    // em grupos: 26 escritas uma atrás da outra levam quase um minuto,
+    // e é nesse minuto que o upload era interrompido
+    var st0 = document.getElementById('aag-status');
+    for (var i = 0; i < n; i += 5) {
+      var lote = [];
+      for (var j = i; j < Math.min(i + 5, n); j++) {
+        lote.push(db.collection('aag_blocos').doc(chave + '_' + j)
+          .set({ i:j, linhas: linhas.slice(j * AAG_BLOCO, (j + 1) * AAG_BLOCO) }));
+      }
+      await Promise.all(lote);
+      if (st0) st0.innerHTML = '⏳ guardando o ' + cpEsc(chave) + ' no Firebase — '
+        + cpNum(Math.min(i + 5, n)) + ' de ' + cpNum(n) + ' blocos...';
     }
+    // o índice vai por ÚLTIMO: assim ele nunca aponta para blocos que
+    // não existem
     await db.collection('config').doc('aag_' + chave).set(meta);
     r.ok = true;
   } catch (e) {
@@ -55796,6 +55809,101 @@ async function aagGuardar(chave){
     console.warn('aagGuardar:', e);
   }
   return r;
+}
+
+// ── CONFERIR O QUE ESTÁ NO FIREBASE (03/12) ─────────────────────
+// André: "na máquina onde faço o upload aparece, na outra não."
+// Em vez de adivinhar, este botão vai lá ver: para cada base guardada,
+// lê o índice, conta os blocos que existem de verdade e diz se o que
+// está gravado é o que as outras máquinas vão ler. O que estiver
+// faltando é regravado no botão ao lado.
+async function aagConferirFirebase(){
+  var st = document.getElementById('aag-status');
+  if (st) st.innerHTML = '⏳ conferindo o Firebase...';
+  try {
+    var db = getDB();
+    if (!db) {
+      if (st) st.innerHTML = '<span style="color:var(--vm)">✗ Sem conexão com o Firebase.</span>';
+      return;
+    }
+    var linhas = [];
+    for (var i = 0; i < AAG_GUARDADAS.length; i++) {
+      var k = AAG_GUARDADAS[i];
+      var naMemoria = _aagArq[k] ? (_aagArq[k].linhas || []).length : 0;
+      var doc = await db.collection('config').doc('aag_' + k).get();
+      if (!doc || !doc.exists) {
+        linhas.push({ k:k, cor:'var(--vm)', txt:'não está no Firebase',
+                      falta:naMemoria > 0, mem:naMemoria });
+        continue;
+      }
+      var d = doc.data() || {};
+      var diretas = Array.isArray(d.dados) ? d.dados.length
+                   : (Array.isArray(d.linhas) ? d.linhas.length : 0);
+      if (diretas) {
+        linhas.push({ k:k, cor:'var(--vd)',
+          txt:cpNum(diretas) + ' linha(s) · ' + (d.atualizadoEm
+              ? new Date(d.atualizadoEm).toLocaleString('pt-BR') : 'sem data'),
+          falta:false, mem:naMemoria });
+        continue;
+      }
+      var nb = +d.blocos || 0, achei = 0, lidas = 0;
+      for (var b = 0; b < nb; b += 6) {
+        var lote = [];
+        for (var c = b; c < Math.min(b + 6, nb); c++)
+          lote.push(db.collection('aag_blocos').doc(k + '_' + c).get());
+        var res = await Promise.all(lote);
+        res.forEach(function(x){
+          if (x && x.exists) { achei++; lidas += ((x.data() || {}).linhas || []).length; }
+        });
+      }
+      var ok = nb > 0 && achei === nb;
+      linhas.push({ k:k, cor: ok ? 'var(--vd)' : 'var(--vm)',
+        txt: ok
+          ? cpNum(lidas) + ' linha(s) em ' + cpNum(nb) + ' blocos · '
+            + (d.atualizadoEm ? new Date(d.atualizadoEm).toLocaleString('pt-BR') : 'sem data')
+          : 'o índice diz ' + cpNum(nb) + ' bloco(s) e só achei ' + cpNum(achei)
+            + ' — o upload foi interrompido',
+        falta: !ok, mem:naMemoria });
+    }
+    var faltando = linhas.filter(function(x){ return x.falta && x.mem; });
+    if (st) st.innerHTML = '<div style="font-size:11.5px;line-height:1.9">'
+      + '<strong>O que as outras máquinas leem hoje:</strong><br>'
+      + linhas.map(function(x){
+          return '<span style="color:' + x.cor + '">' + (x.cor === 'var(--vd)' ? '✓' : '✗')
+            + ' <strong>' + cpEsc(x.k) + '</strong> — ' + cpEsc(x.txt) + '</span>'
+            + (x.mem ? '<span style="color:var(--tx2)"> · aqui na memória: '
+                       + cpNum(x.mem) + '</span>' : '');
+        }).join('<br>')
+      + (faltando.length
+          ? '<br><button class="btn btn-p" style="margin-top:6px" onclick="aagRegravar()">'
+            + '↑ Regravar ' + faltando.map(function(x){ return cpEsc(x.k); }).join(' e ')
+            + ' no Firebase</button>'
+          : '<br><span style="color:var(--vd)">Nada a regravar.</span>')
+      + '</div>';
+  } catch (e) {
+    if (st) st.innerHTML = '<span style="color:var(--vm)">✗ não consegui conferir: '
+      + cpEsc((e && e.message) || e) + '</span>';
+  }
+}
+
+// regrava, no Firebase, as bases que estão na memória
+async function aagRegravar(){
+  var st = document.getElementById('aag-status');
+  var feitos = [], erros = [];
+  for (var i = 0; i < AAG_GUARDADAS.length; i++) {
+    var k = AAG_GUARDADAS[i];
+    if (!_aagArq[k] || !(_aagArq[k].linhas || []).length) continue;
+    if (st) st.innerHTML = '⏳ regravando o ' + cpEsc(k) + '...';
+    var r = await aagGuardar(k);
+    if (r.ok) feitos.push(k + ' (' + cpNum(r.linhas) + ')');
+    else erros.push(k + ': ' + r.erro);
+  }
+  if (st) st.innerHTML = (feitos.length
+      ? '<span style="color:var(--vd)">✓ regravado: ' + cpEsc(feitos.join(' · ')) + '</span>'
+      : '')
+    + (erros.length
+      ? ' <span style="color:var(--vm)">✗ ' + cpEsc(erros.join(' · ')) + '</span>' : '');
+  await aagConferirFirebase();
 }
 
 var _aagCarregando = false;
@@ -87361,11 +87469,12 @@ function apDesenhar(){
         + 'não têm fornecedor nem no mapa nem na base montada — eles ficam no card '
         + '"Sem base de fornecedores", fora do veredito.</span>');
     if (a.sem.length && _apBusca.feita)
-      p.push('<span style="color:var(--tx2)">O que eu achei no Firebase desta máquina: '
-        + 'Backlog do Montar base <strong>' + apEsc(_apBusca.backlog) + '</strong> · Q18 '
-        + '<strong>' + apEsc(_apBusca.q18) + '</strong> · base montada do Upload Backlog '
-        + '<strong>' + apEsc(_apBusca.montada) + '</strong>'
-        + (_apBusca.erro ? ' · erro: ' + apEsc(_apBusca.erro) : '') + '.</span>');
+      p.push('<span style="color:var(--tx2)">O que eu achei no Firebase desta máquina:'
+        + '<br>· <strong>Backlog do Montar base</strong>: ' + apEsc(_apBusca.backlog)
+        + '<br>· <strong>Q18</strong>: ' + apEsc(_apBusca.q18)
+        + '<br>· <strong>base montada do Upload Backlog</strong>: '
+        + apEsc(_apBusca.montada)
+        + (_apBusca.erro ? '<br>· erro: ' + apEsc(_apBusca.erro) : '') + '</span>');
     if (!a.doMapa && a.bk.ok && !a.q18.ok && !a.bk.temQ18)
       p.push('<span style="color:var(--vm)">✗ A Q18 não está carregada no Montar base — a '
         + 'condição "fornecedor impedido" não está valendo, e ela costuma ser a que mais '
@@ -87492,17 +87601,77 @@ async function apCarregarFamilias(){
 
 var _apBusca = { feita:false, backlog:'', q18:'', montada:'', erro:'' };
 
-async function apGarantir(){
-  // o backlog e a Q18 ficam guardados no Firebase pelo Montar base
-  _apBusca = { feita:true, backlog:'', q18:'', montada:'', erro:'' };
+// Busca uma base guardada do Montar base DIZENDO o que achou em cada
+// etapa. O carregamento geral engole o erro e segue em frente — e aí a
+// tela só sabia dizer "não achei", que não resolve nada.
+//
+// O caso mais provável: o upload gravava os blocos sem esperar; se a
+// página fosse trocada no meio, ficava o índice dizendo "22 blocos" e
+// só alguns blocos gravados. É isso que esta função sabe apontar.
+async function apBuscarGuardada(chave){
+  var r = { ok:false, linhas:0, conta:'', erro:'' };
   try {
-    if ((!apArq('backlog') || !apArq('q18')) && typeof aagCarregarGuardadas === 'function')
-      await aagCarregarGuardadas();
-  } catch (e) { _apBusca.erro = String((e && e.message) || e); }
-  _apBusca.backlog = apArq('backlog')
-    ? (apArq('backlog').linhas || []).length + ' linha(s)' : 'não achei no Firebase';
-  _apBusca.q18 = apArq('q18')
-    ? (apArq('q18').linhas || []).length + ' linha(s)' : 'não achei no Firebase';
+    if (apArq(chave)) {
+      r.ok = true; r.linhas = (apArq(chave).linhas || []).length;
+      r.conta = cpNum(r.linhas) + ' linha(s) (já estava carregada)';
+      return r;
+    }
+    var db = getDB();
+    if (!db) { r.erro = 'sem conexão com o Firebase'; r.conta = r.erro; return r; }
+    var doc = await db.collection('config').doc('aag_' + chave).get();
+    if (!doc || !doc.exists) {
+      r.erro = 'nunca foi guardada';
+      r.conta = 'não existe no Firebase — suba no Montar base';
+      return r;
+    }
+    var d = doc.data() || {};
+    var diretas = Array.isArray(d.dados) ? d.dados : (Array.isArray(d.linhas) ? d.linhas : null);
+    if (diretas && diretas.length) {
+      _aagArq[chave] = { nome:d.nome || '(guardado)', cab:d.cab || [], linhas:diretas,
+                         guardado:true, quando:d.atualizadoEm };
+      r.ok = true; r.linhas = diretas.length;
+      r.conta = cpNum(r.linhas) + ' linha(s)';
+      return r;
+    }
+    var nb = +d.blocos || 0;
+    if (!nb) {
+      r.erro = 'o índice existe mas está vazio';
+      r.conta = 'índice sem blocos — suba de novo no Montar base';
+      return r;
+    }
+    var todas = [], faltaram = 0;
+    for (var b = 0; b < nb; b++) {
+      var doc2 = await db.collection('aag_blocos').doc(chave + '_' + b).get();
+      if (doc2 && doc2.exists) todas = todas.concat((doc2.data() || {}).linhas || []);
+      else faltaram++;
+    }
+    if (!todas.length) {
+      r.erro = 'os ' + nb + ' blocos não estão lá';
+      r.conta = 'o índice diz ' + cpNum(nb) + ' bloco(s), mas nenhum foi gravado — o upload '
+              + 'foi interrompido. Suba o ' + chave + ' de novo no Montar base.';
+      return r;
+    }
+    _aagArq[chave] = { nome:d.nome || '(guardado)', cab:d.cab || [], linhas:todas,
+                       guardado:true, quando:d.atualizadoEm };
+    r.ok = true; r.linhas = todas.length;
+    r.conta = cpNum(todas.length) + ' linha(s)'
+      + (faltaram ? ' — ⚠ ' + cpNum(faltaram) + ' de ' + cpNum(nb) + ' blocos faltando, '
+                    + 'o upload foi interrompido: suba de novo' : '');
+  } catch (e) {
+    r.erro = String((e && (e.message || e.code)) || e);
+    r.conta = 'erro ao ler: ' + r.erro;
+  }
+  return r;
+}
+
+async function apGarantir(){
+  // o backlog e a Q18 ficam guardados no Firebase pelo Montar base —
+  // busco uma a uma, para poder dizer o que houve com cada uma
+  _apBusca = { feita:true, backlog:'', q18:'', montada:'', erro:'' };
+  var rb = await apBuscarGuardada('backlog');
+  var rq = await apBuscarGuardada('q18');
+  _apBusca.backlog = rb.conta || (rb.ok ? 'ok' : 'não achei');
+  _apBusca.q18 = rq.conta || (rq.ok ? 'ok' : 'não achei');
   // a base montada do Upload Backlog é a segunda fonte: ela também vem
   // do Firebase e é o que segura a tela quando o Montar base não foi
   // aberto nesta sessão
@@ -87512,7 +87681,7 @@ async function apGarantir(){
   } catch (e) {}
   try {
     _apBusca.montada = (_bkDados && (_bkDados.rows || []).length)
-      ? (_bkDados.rows.length + ' linha(s)') : 'não achei no Firebase';
+      ? (cpNum(_bkDados.rows.length) + ' linha(s)') : 'não achei no Firebase';
   } catch (e) { _apBusca.montada = 'não achei'; }
   try { if (typeof _govUrgGarantirDados === 'function') await _govUrgGarantirDados(); } catch (e) {}
   try { if (typeof aacAjusteCarregar === 'function') await aacAjusteCarregar(true); } catch (e) {}
