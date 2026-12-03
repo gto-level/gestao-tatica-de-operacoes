@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '04/12 00:40';
+var GTO_BUILD = '04/12 02:10';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -3455,7 +3455,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--azm);box
                 style="border-color:var(--vm);color:var(--vm)">🗑 Apagar a distribuição deste dia</button>
             </div>
             <div style="font-size:10.5px;color:var(--tx2);margin-top:6px;line-height:1.6">
-              A exportação devolve <strong>sete abas</strong>. As três de emissão — MAPA,
+              A exportação devolve <strong>oito abas</strong>. As três de emissão — MAPA,
               Emitir Pedido PATEC e Emitir Pedido Manual — saem com as <strong>colunas
               originais</strong> do arquivo, com o <strong>analista</strong> e a
               <strong>data da distribuição</strong> nas duas primeiras colunas.
@@ -3472,6 +3472,15 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--azm);box
               <strong>especialidade</strong> de quem atende aquele centro como Distribuidor ou
               Analista de PATEC — a base é a do tópico PATEC / CSPN. Mais de uma pessoa no
               centro: vão todas, separadas por “|”, na mesma ordem nas quatro colunas.
+              <br>
+              <strong>04/12 —</strong> como Abrir PATEC e Negociação são distribuídos uma vez
+              por semana, essas duas abas saem também com o que <strong>ainda falta dos dias
+              anteriores</strong> (mesma conta do Controle de abertura de PATEC e do Controle de
+              negociação, últimos 90 dias), sem repetir o que saiu hoje, e com quatro colunas
+              no fim: <strong>Origem</strong>, <strong>Distribuído em</strong>,
+              <strong>Prazo combinado</strong> e <strong>Situação do prazo</strong>.
+              A oitava aba é a <strong>Outras Cotações</strong> do MAPA desta sessão, inteira,
+              como está no arquivo.
             </div>
             <div style="font-size:10.5px;color:var(--tx2);margin-top:6px;line-height:1.6">
               A mesma oportunidade fica sempre com o mesmo comprador, nunca é dividida ·
@@ -22206,6 +22215,21 @@ async function mdLerArquivo(file){
   r.abaMapa = nome;
   r.itens.forEach(function(i){ if (!i.deAba) i.deAba = nome; });
 
+  // ── a aba Outras Cotações, inteira ─────────────────────────
+  // Ela não entra em conta nenhuma: é levada como está para a
+  // exportação, porque o time usa para analisar à parte. Fica só na
+  // memória desta sessão, como o resto do MAPA.
+  r.outrasCot = null;
+  try {
+    var snOC = _mdAchaAba(wb.SheetNames || [], ['Outras Cotações','Outras Cotacoes',
+                                                'OUTRAS COTAÇÕES','OUTRAS COTACOES']);
+    if (!snOC) snOC = _mdAbaParecida(wb.SheetNames || [], ['OUTRAS','COTA'], []);
+    if (snOC) {
+      var lsOC = XLSX.utils.sheet_to_json(wb.Sheets[snOC], { header:1, defval:'', raw:true });
+      if (lsOC && lsOC.length) r.outrasCot = { aba:snOC, linhas:lsOC };
+    }
+  } catch (e) { console.warn('Outras Cotações:', e); }
+
   r.abasPedido = [];
   r.abasDoArquivo = (wb.SheetNames || []).slice();
   MD_ABAS_PEDIDO.forEach(function(ap){
@@ -33555,6 +33579,79 @@ function _mdxDoMapa(){
   return ix;
 }
 
+// ── O QUE AINDA FALTA, DOS DIAS ANTERIORES (04/12) ──────────────
+// André: "no caso de abrir PATEC e negociação eu faço a distribuição
+// apenas uma vez por semana — coloco um volume grande em um dia e eles
+// vêm fazendo conforme combinado. Então todo dia, quando for passar a
+// planilha de demanda, as abas Abrir PATEC e Negociação precisam
+// manter as RCs que ainda faltam."
+//
+// A conta é a MESMA do Controle de abertura de PATEC e do Controle de
+// negociação (monCombinadoDe) — as fotos que ele mandou. Nada de conta
+// nova: as três telas têm de bater.
+var MDX_PEND_DIAS = 90;
+var _mdxPend = null;     // { patec:[], neg:[], ini, fim, erro }
+
+async function mdxCarregarPendentes(){
+  var fim = mdxDataDist();
+  var d = new Date(fim + 'T12:00:00');
+  d.setDate(d.getDate() - MDX_PEND_DIAS);
+  var ini = d.toISOString().slice(0, 10);
+  try {
+    var c = await monCombinadoDe(ini, fim);
+    if (!c) { _mdxPend = { erro:'não consegui ler as distribuições anteriores' }; return; }
+    var abertos = function(b){
+      return ((b && b.itens) || []).filter(function(i){ return !i.feito; });
+    };
+    _mdxPend = { ini:ini, fim:fim, erro:'', temMapa:!!c.temMapa, mapaDe:c.mapaDe,
+                 patec:abertos(c.patec), neg:abertos(c.neg) };
+  } catch (e) {
+    _mdxPend = { erro:String((e && (e.message || e.code)) || e) };
+  }
+}
+
+// as linhas pendentes de um grupo, sem repetir o que já saiu hoje
+function mdxPendentesCtrl(chaves, jaTem){
+  if (!_mdxPend || _mdxPend.erro) return [];
+  var fonte = (chaves === CTRL_PATEC) ? _mdxPend.patec
+            : (chaves === CTRL_NEG   ? _mdxPend.neg : null);
+  if (!fonte || !fonte.length) return [];
+  var doMapa = _mdxDoMapa(), out = [];
+  fonte.forEach(function(i){
+    var k = String(i.rc).trim() + '|' + String(i.seq).trim();
+    if (jaTem[k]) return;
+    jaTem[k] = 1;
+    var m = doMapa[k] || { rc:i.rc, seq:i.seq };
+    out.push({ nome:i.nome, rc:i.rc, seq:i.seq, statusChave:i.statusChave,
+      dia:0, isoDia:i.data, pendente:true, venceu:!!i.vencido, prazo:i.prazo || '',
+      sla:m.sla || 0, feito:false,
+      op:m.op || '', itemOp:m.itemOp || '', centro:m.centro || '',
+      texto:_mdxCampo(m, 'texto', doMapa),
+      idSapForn:_mdxCampo(m, 'idSapForn', doMapa),
+      forn:_mdxCampo(m, 'forn', doMapa),
+      posForn:_mdxCampo(m, 'posForn', doMapa),
+      propostas:(m.propostas === undefined ? '' : m.propostas) });
+  });
+  out.sort(function(a, b){
+    if ((a.isoDia || '') !== (b.isoDia || '')) return (a.isoDia || '') < (b.isoDia || '') ? -1 : 1;
+    if (a.nome !== b.nome) return String(a.nome).localeCompare(String(b.nome), 'pt-BR');
+    return String(a.rc).localeCompare(String(b.rc));
+  });
+  return out;
+}
+
+// as quatro colunas que só as abas com pendência levam
+var CTRL_EXCEL_COLS_PEND = [
+  { t:'Origem', wch:24, v:function(i){
+      return i.pendente ? 'pendente de dia anterior' : 'distribuição de hoje'; } },
+  { t:'Distribuído em', wch:14, v:function(i, d){
+      return i.isoDia ? cpDataBR(i.isoDia) : (d.dataBR || ''); } },
+  { t:'Prazo combinado', wch:16, v:function(i){
+      return i.prazo ? cpDataBR(i.prazo) : ''; } },
+  { t:'Situação do prazo', wch:18, v:function(i){
+      return i.pendente ? (i.venceu ? 'fora do prazo' : 'no prazo') : ''; } }
+];
+
 function mdxLinhasCtrl(chaves){
   var feitoDe = mdxFeitoDe(chaves), fora = [], doMapa = _mdxDoMapa();
   var pega = function(i, nome){
@@ -33646,12 +33743,24 @@ function mdxAbaCtrl(chaves, base){
   var linhas = mdxLinhasCtrl(chaves);
   // cada aba leva as colunas que ele pediu para ELA
   var cols = CTRL_EXCEL_COLS;
+  var temPend = (chaves === CTRL_PATEC || chaves === CTRL_NEG);
   if (chaves === CTRL_PATEC) cols = CTRL_EXCEL_COLS.concat(CTRL_EXCEL_COLS_PATEC);
   else if (chaves === CTRL_NEG) cols = CTRL_EXCEL_COLS.concat(CTRL_EXCEL_COLS_NEG);
+  // o que ainda falta dos dias anteriores entra nas duas abas que são
+  // distribuídas uma vez por semana
+  var pend = [];
+  if (temPend) {
+    cols = cols.concat(CTRL_EXCEL_COLS_PEND);
+    var jaTem = {};
+    linhas.forEach(function(i){
+      jaTem[String(i.rc).trim() + '|' + String(i.seq).trim()] = 1; });
+    pend = mdxPendentesCtrl(chaves, jaTem);
+    linhas = linhas.concat(pend);
+  }
   var cab = cols.map(function(c){ return c.t; });
   var aoa = [cab];
   linhas.forEach(function(i){
-    var iso = _ctrlDiaData(base, i.dia);
+    var iso = i.isoDia || _ctrlDiaData(base, i.dia);
     var ctx = { dataBR: iso ? cpDataBR(iso) : '' };
     aoa.push(cols.map(function(c){ return c.v(i, ctx); }));
   });
@@ -33661,7 +33770,7 @@ function mdxAbaCtrl(chaves, base){
   });
   ws['!autofilter'] = { ref: XLSX.utils.encode_range({
     s:{ r:0, c:0 }, e:{ r:Math.max(1, aoa.length) - 1, c:cab.length - 1 } }) };
-  return { ws:ws, n:linhas.length, colunas:cab.length };
+  return { ws:ws, n:linhas.length, colunas:cab.length, pendentes:pend.length };
 }
 
 // ── a coluna ORP/PMM ─────────────────────────────────────────────
@@ -33848,9 +33957,34 @@ function mdxDataDist(){
 // desta frente. Quem abre a tela direto e distribui pode não ter
 // passado pela Montar base, então ela é buscada aqui antes de exportar.
 async function mdxExportarComContatos(){
+  var st = document.getElementById('md-status');
   try { if (typeof ctcDoModulo === 'function' && !ctcDoModulo()) await ctcCarregar(true); }
   catch (e) { console.warn('mdxExportarComContatos:', e); }
-  return mdExportarDistribuicao();
+  // o que ficou em aberto nas distribuições anteriores entra nas abas
+  // Abrir PATEC e Negociar
+  if (st) st.innerHTML = '⏳ procurando o que ficou em aberto dos dias anteriores...';
+  try { await mdxCarregarPendentes(); } catch (e) { console.warn('pendentes:', e); }
+  var r = mdExportarDistribuicao();
+  if (st) {
+    if (!r) st.innerHTML = '';
+    else {
+      var pend = (r.abas || []).reduce(function(t, a){ return t + (a.pendentes || 0); }, 0);
+      var oc = (r.abas || []).filter(function(a){ return a.doMapa; })[0];
+      st.innerHTML = '<span style="color:var(--vd)">✓ ' + cpEsc(r.arquivo) + '</span>'
+        + (pend ? ' <span style="color:var(--az)">· ' + cpNum(pend) + ' item(ns) em aberto '
+                  + 'de dias anteriores entraram nas abas Abrir PATEC e Negociar</span>' : '')
+        + (_mdxPend && _mdxPend.erro
+            ? ' <span style="color:var(--vm)">· ✗ não consegui ler as distribuições '
+              + 'anteriores (' + cpEsc(_mdxPend.erro) + '): as abas saíram só com a '
+              + 'distribuição de hoje</span>' : '')
+        + (oc && oc.n
+            ? ' <span style="color:var(--tx2)">· aba Outras Cotações com ' + cpNum(oc.n)
+              + ' linha(s)</span>'
+            : ' <span style="color:var(--am)">· ⚠ sem a aba Outras Cotações: o MAPA desta '
+              + 'sessão não a trouxe</span>');
+    }
+  }
+  return r;
 }
 
 function mdExportarDistribuicao(){
@@ -33893,11 +34027,31 @@ function mdExportarDistribuicao(){
     MDX_ABAS_CTRL.forEach(function(g){
       var a = mdxAbaCtrl(g.chaves, mdxDataDist());
       XLSX.utils.book_append_sheet(wb, a.ws, g.nome);
-      resumo.push({ aba:g.nome, n:a.n, colunas:a.colunas, padrao:'controle' });
+      resumo.push({ aba:g.nome, n:a.n, colunas:a.colunas, padrao:'controle',
+                    pendentes:a.pendentes || 0 });
     });
 
+    // ── a aba Outras Cotações, inteira ──────────────────────────
+    // André, 04/12: "outra aba que vamos precisar adicionar nesta
+    // extração é da planilha MAPA, aba Outras Cotações — ela deve
+    // aparecer completa junto com a exportação; o time usa para
+    // algumas análises."
+    var oc = (_mdBase && _mdBase.outrasCot) || null;
+    if (oc && (oc.linhas || []).length) {
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(oc.linhas), 'Outras Cotações');
+      resumo.push({ aba:'Outras Cotações', n:Math.max(0, oc.linhas.length - 1),
+                    colunas:(oc.linhas[0] || []).length, doMapa:true });
+    } else {
+      resumo.push({ aba:'Outras Cotações', n:0, colunas:0, doMapa:true,
+                    aviso:'o MAPA desta sessão não tem a aba Outras Cotações' });
+    }
+
     var nome = 'MAPA_distribuido_' + String(mdxDataDist()).replace(/-/g, '') + '.xlsx';
-    XLSX.writeFile(wb, nome);
+    // com a aba Outras Cotações inteira (no MAPA de 03/12 são 24.779
+    // linhas × 51 colunas) o arquivo sem compressão passa de 40 MB e
+    // vira um anexo que ninguém consegue mandar. Comprimido fica em
+    // alguns MB e abre igual.
+    XLSX.writeFile(wb, nome, { compression:true });
     return { arquivo:nome, abas:resumo };
   } catch (e) {
     alert('Não consegui exportar: ' + e.message);
