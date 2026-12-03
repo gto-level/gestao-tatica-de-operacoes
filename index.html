@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '03/12 16:40';
+var GTO_BUILD = '03/12 21:10';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -9847,6 +9847,14 @@ function ensureDefaultApp(){
 
 let _db = null;
 // Carrega o Firebase SDK dinamicamente
+// as colunas do último arquivo do Radar e qual delas é a data de
+// encerramento — a tela usa isso para explicar o que falta
+var _radarColunas = [], _radarEncCol = '';
+try {
+  _radarColunas = JSON.parse(localStorage.getItem(_lsMod('patec_radar_colunas')) || '[]') || [];
+  _radarEncCol = localStorage.getItem(_lsMod('patec_radar_enc_col')) || '';
+} catch (e) { _radarColunas = []; _radarEncCol = ''; }
+
 let _fbLoading=false,_fbLoaded=false;
 async function loadFirebaseSDK(){
   if(typeof firebase!=='undefined'||_fbLoaded)return true;
@@ -20808,7 +20816,7 @@ function stbLerBU(linhas){
       // duplicar, mas é o que explica por que a AA não o chamou de
       // pedido eliminado.
       patec: cpNormCab(pega(l, col.parecer)).indexOf('EM_ANDAMENTO') !== -1,
-      conclusao: '', conclusaoEm: '',
+      conclusao: '', conclusaoEm: '', conclusaoPor: '',
       visto: stbDataSel()          // o último dia em que ele veio na BU
     });
   }
@@ -21076,7 +21084,10 @@ function _stbHtmlLista(suf){
     + '<th style="text-align:center">Dias parado</th>'
     + '<th title="Quem vai tratar — só aparece aqui no painel">Nome</th>'
     + '<th title="Só aparece aqui no painel — não entra no arquivo do script">Comentário</th>'
-    + '<th>Nº Acompanhamento</th><th>Conclusão</th><th>Novo item</th><th>Texto</th>'
+    + '<th>Nº Acompanhamento</th><th>Conclusão</th>'
+    + '<th title="Quem marcou a conclusão aqui no dash — é esse nome que vai para o '
+    +   'Status B do módulo PATEC">Quem concluiu</th>'
+    + '<th>Novo item</th><th>Texto</th>'
     + '</tr></thead><tbody>';
 
   vis.forEach(function(v){
@@ -21145,6 +21156,15 @@ function _stbHtmlLista(suf){
               }).join('');
           })()
       + '</select></td>'
+      + '<td style="font-size:10.5px">'
+      +   (i.conclusao
+            ? (i.conclusaoPor
+                ? '<strong>' + cpEsc(i.conclusaoPor) + '</strong>'
+                  + (i.conclusaoEm ? '<div style="color:var(--tx2);font-size:9.5px">'
+                                     + cpEsc(cpDataBR(i.conclusaoEm)) + '</div>' : '')
+                : '<span style="color:var(--am)">—</span>')
+            : '<span style="color:var(--tx2)">—</span>')
+      + '</td>'
       + '<td><input type="text" value="' + cpEsc(i.novoItem) + '" onchange="stbCampo(' + k + ', \'novoItem\', this.value)"'
       +   ' style="width:70px;font-size:11.5px;padding:3px 6px;border:1px solid var(--brd);border-radius:5px;font-weight:700"></td>'
       + '<td style="font-size:10.5px;color:var(--tx2);white-space:normal;min-width:330px" data-stbtxt="' + k + '">'
@@ -21357,6 +21377,11 @@ function stbConclusao(k, valor){
   // depois: a planilha do dia seguinte não saberia dizer quando foi.
   if (v && v !== i.conclusao) i.conclusaoEm = cpHojeISO();
   if (!v) i.conclusaoEm = '';
+  // 03/12 — QUEM concluiu. André: "precisa ter o nome de quem
+  // atualizou no Status B; o nome deve estar linkado com o login do
+  // dash, pois o analista do pedido pode estar de férias e outra
+  // pessoa é quem tratou." Então vale o login, não o dono do pedido.
+  i.conclusaoPor = v ? cpQuem() : '';
   i.conclusao = v;
   i.marcado = stbEhDup(v);
   stbRender();
@@ -21462,6 +21487,9 @@ async function stbSalvar(){
                  oport:String(i.oport||''), itemOp:String(i.itemOp||''),
                  conclusao:String(i.conclusao||''),
                  conclusaoEm:String(i.conclusaoEm||''),
+                 // sem este campo aqui, o nome de quem concluiu era
+                 // descartado na gravação (a mesma armadilha de 29/11)
+                 conclusaoPor:String(i.conclusaoPor||''),
                  foraDaBU:!!i.foraDaBU, visto:String(i.visto||''), patec:!!i.patec };
       }),
       atualizadoEm: new Date().toISOString(), atualizadoPor: cpQuem()
@@ -28394,8 +28422,12 @@ function sbpSincronizar(){
                         entrouEm: i.conclusaoEm || cpHojeISO(),
                         doDia: _stbDia.data || '', conclusao:'', conclusaoEm:'', por:'',
                         // quem concluiu no Status B é quem mandou o item
-                        // para o PATEC — é esse nome que aparece lá
-                        enviadoPor: cpQuem(), patecOk:false, patecErro:'' };
+                        // para o PATEC — é esse nome que aparece lá.
+                        // Vale o que ficou gravado no item (pode ter
+                        // sido outra pessoa, em outro dia), e só na
+                        // falta dele o login de agora.
+                        enviadoPor: String(i.conclusaoPor || '').trim() || cpQuem(),
+                        patecOk:false, patecErro:'' };
       r.novos.push(k);
       r.entraram++;
     } else if (!ehPatec && tem) {
@@ -28624,7 +28656,8 @@ async function sbpImportarHistorico(){
                           pedido:String(i.pedido || ''), analista:'',
                           entrouEm: i.conclusaoEm || d.data || '',
                           doDia: d.data || doc.id, conclusao:'', conclusaoEm:'', por:'',
-                          enviadoPor: i.por || '', patecOk:false, patecErro:'' };
+                          enviadoPor: String(i.conclusaoPor || i.por || '').trim(),
+                          patecOk:false, patecErro:'' };
         chavesNovas.push(k);
         novos++;
       });
@@ -28718,17 +28751,20 @@ async function sbpConferir(){
     var remov = {};
     (Array.isArray(d.removidos) ? d.removidos : []).forEach(function(k){ remov[k] = 1; });
 
-    var r = { ts:new Date().toISOString(), total:lista.length,
+    var r = { ts:new Date().toISOString(), total:lista.length, porChave:{},
               naLista:[], faltam:[], removidos:[], semDoc:[], semNome:[], concluidosLa:[] };
     for (var i = 0; i < lista.length; i++) {
       var it = lista[i];
       var ch = sbpChavePatec(it);
       var alvo = { chave:ch, rc:it.rc, seq:it.seq, oport:it.oport, itemOp:it.itemOp,
                    enviadoPor:it.enviadoPor || '', conclusao:it.conclusao || '' };
+      r.porChave[it.chave] = alvo;
       if (!la[ch]) {
+        alvo.estado = remov[ch] ? 'excluido' : 'fora';
         if (remov[ch]) r.removidos.push(alvo); else r.faltam.push(alvo);
         continue;
       }
+      alvo.estado = 'la';
       r.naLista.push(alvo);
       // o documento do item: é ele que carrega AG. TRATAMENTO, quem
       // mandou e a data de recebimento
@@ -28738,10 +28774,13 @@ async function sbpConferir(){
         alvo.status = gd.status || '';
         alvo.finalizado = gd.finalizado || '';
         alvo.enviadoLa = gd.enviadoPor || '';
-        if (!g.exists) r.semDoc.push(alvo);
+        if (!g.exists) { alvo.estado = 'semdoc'; r.semDoc.push(alvo); }
         else if (!gd.enviadoPor) r.semNome.push(alvo);
-        if (gd.finalizado) r.concluidosLa.push(alvo);
-      } catch (e) { alvo.erro = String((e && e.message) || e); r.semDoc.push(alvo); }
+        if (gd.finalizado) { alvo.estado = 'concluido'; r.concluidosLa.push(alvo); }
+      } catch (e) {
+        alvo.erro = String((e && e.message) || e);
+        alvo.estado = 'semdoc'; r.semDoc.push(alvo);
+      }
     }
     _sbpConf = r;
     gpRender();
@@ -28825,9 +28864,64 @@ function gpHtmlSBPatecConf(){
       + '"Trazer os já concluídos": o Status B antigo não guardava quem concluiu, então não '
       + 'há de onde tirar esse nome. Os que entrarem daqui para a frente levam o nome.</div>';
   if (r.concluidosLa.length)
-    h += '<div style="color:var(--tx2)">' + cpNum(r.concluidosLa.length) + ' já está(ão) '
-      + 'concluído(s) no PATEC.</div>';
+    h += '<div style="color:var(--vd)">✔ <strong>' + cpNum(r.concluidosLa.length)
+      + '</strong> já está(ão) concluído(s) no PATEC: '
+      + r.concluidosLa.map(function(x){
+          return '<strong>' + cpEsc(x.rc) + '</strong>/' + cpEsc(x.seq)
+               + (x.finalizado ? ' <span style="color:var(--tx2)">em '
+                                 + cpEsc(cpDataBR(String(x.finalizado).slice(0, 10)))
+                                 + '</span>' : '');
+        }).join(' · ')
+      + '. Eles saem da lista de trabalho de lá, mas continuam neste card até você dar o '
+      + 'desfecho aqui.</div>';
   return h + '</div>';
+}
+
+// o selo por linha, do que a conferência achou na base do PATEC
+function sbpSeloPatec(chave){
+  if (!_sbpConf) return '<span style="color:var(--tx2);font-weight:400">—</span>';
+  var o = _sbpConf.porChave[chave];
+  if (!o) return '<span style="color:var(--tx2);font-weight:400">—</span>';
+  if (o.estado === 'concluido')
+    return '<span style="color:var(--vd)">✔ concluído lá</span>'
+      + (o.finalizado ? '<div style="color:var(--tx2);font-weight:400;font-size:9px">'
+                        + cpEsc(cpDataBR(String(o.finalizado).slice(0, 10))) + '</div>' : '');
+  if (o.estado === 'fora')     return '<span style="color:var(--vm)">✗ não está lá</span>';
+  if (o.estado === 'excluido') return '<span style="color:var(--am)">⚠ excluído lá</span>';
+  if (o.estado === 'semdoc')   return '<span style="color:var(--vm)">✗ sem documento</span>';
+  return '<span style="color:var(--az)">● em aberto lá</span>';
+}
+
+// Trocar quem acompanha. André, 03/12: "o analista de pedido pode
+// estar de férias e outra pessoa que tratou" — então o nome é editável
+// e a troca sobe para o PATEC na hora.
+async function sbpDefinirAcompanha(chave, nome){
+  if (!_sbp.carregado) await sbpCarregar();
+  var o = _sbp.itens[chave];
+  if (!o) return;
+  o.enviadoPor = String(nome || '').trim();
+  gpRender();
+  var ok = await sbpGravar();
+  var rp = { ok:false, erro:'' };
+  try {
+    var db = getDBUsuarios();
+    if (!db) rp.erro = 'não consegui abrir a base do PATEC';
+    else {
+      await db.collection('gov_sb').doc(sbpDocPatec(sbpChavePatec(o))).set({
+        chave: sbpChavePatec(o), enviadoPor: o.enviadoPor, dePedidos:true,
+        ts: new Date().toISOString() }, { merge:true });
+      rp.ok = true;
+    }
+  } catch (e) { rp.erro = String((e && (e.message || e.code)) || e); }
+  var el = document.getElementById('sbp-status');
+  if (el) el.innerHTML = (ok
+    ? '<span style="color:var(--vd)">✓ ' + cpEsc(chave.replace('|', ' / ')) + ' — acompanha '
+      + (o.enviadoPor ? '<strong>' + cpEsc(o.enviadoPor) + '</strong>' : 'ninguém') + '</span>'
+    : '<span style="color:var(--vm)">✗ não consegui gravar aqui.</span>')
+    + (rp.ok ? ' <span style="color:var(--vd)">· o nome também foi para o Status B do PATEC'
+               + '</span>'
+             : ' <span style="color:var(--vm)">· mas NÃO chegou ao PATEC (' + cpEsc(rp.erro)
+               + ')</span>');
 }
 
 function sbpExportar(){
@@ -28904,15 +28998,22 @@ function gpHtmlSBPatec(){
     +   'Acompanha</th>'
     + '<th>RC</th><th>Item</th><th>Oportunidade</th>'
     + '<th>Item da OP</th><th style="text-align:center">Em PATEC desde</th>'
+    + '<th title="O que a última conferência achou na base do módulo PATEC">No PATEC</th>'
     + '<th>Conclusão</th></tr></thead><tbody>';
   lista.forEach(function(i){
     var nome = sbpAnalista(i);
     h += '<tr' + (i.conclusao ? ' style="background:var(--vdc)"' : '') + '>'
       + '<td style="font-size:11px;font-weight:600' + (nome ? '' : ';color:var(--tx2);font-weight:400')
       +   '">' + cpEsc(nome || '—') + '</td>'
-      + '<td style="font-size:11px;font-weight:700'
-      +   (i.enviadoPor ? ';color:var(--az)' : ';color:var(--tx2);font-weight:400') + '">'
-      +   cpEsc(i.enviadoPor || '—')
+      + '<td style="font-size:11px">'
+      +   '<input type="text" value="' + cpEsc(i.enviadoPor || '') + '"'
+      +     ' placeholder="quem acompanha"'
+      +     ' title="Quem concluiu o item no Status B. Vem do login de quem marcou; dá para '
+      +       'corrigir aqui quando outra pessoa assumiu a tratativa."'
+      +     ' onchange="sbpDefinirAcompanha(\'' + cpEsc(i.chave) + '\', this.value)"'
+      +     ' style="width:150px;font-size:11px;padding:3px 6px;border-radius:6px;border:1px solid '
+      +     (i.enviadoPor ? 'var(--brd)' : 'var(--am)') + ';font-weight:'
+      +     (i.enviadoPor ? '700' : '400') + '">'
       +   (i.patecErro
             ? '<div style="font-size:9px;color:var(--vm);font-weight:700">✗ não chegou ao PATEC</div>'
             : '')
@@ -28924,6 +29025,7 @@ function gpHtmlSBPatec(){
       + '<td style="text-align:center;font-size:10.5px">'
       +   (i.entrouEm ? cpEsc(cpDataBR(i.entrouEm)) : '<span style="color:var(--tx2)">—</span>')
       + '</td>'
+      + '<td style="font-size:10px;font-weight:700">' + sbpSeloPatec(i.chave) + '</td>'
       + '<td><select onchange="sbpConcluir(\'' + cpEsc(i.chave) + '\', this.value)"'
       +   ' style="font-size:11.5px;padding:4px 7px;border:1.5px solid '
       +   (i.conclusao ? 'var(--vd)' : 'var(--brd)') + ';border-radius:7px;min-width:150px">'
@@ -38269,6 +38371,35 @@ async function radarOnFile(file){
       console.warn('[RADAR] Nenhuma coluna de OPORTUNIDADE encontrada — a Governança '
         + 'não vai conseguir casar os status. Colunas lidas: ' + _radarCols.join(' · '));
     }
+    // ── 03/12: as colunas do fornecedor, direto do MAPA ─────────
+    // O MAPA que ele sobe é por LINHA DE FORNECEDOR e traz tudo que a
+    // Análise Abrir PATEC precisa: ID SAP, Q18, valor do pedido,
+    // faturamento mínimo, posição e o item da oportunidade de verdade
+    // (coluna R — o item_op de cima pega a coluna N por posição, que
+    // em alguns layouts é a própria oportunidade).
+    // Os nomes vêm com espaço em volta (" VALOR_PEDIDO "), então a
+    // busca é pelo nome normalizado.
+    const _rk = function(alvos){
+      return _radarCols.find(function(k){ return alvos.indexOf(cpNormCab(k)) !== -1; });
+    };
+    const _kSap  = _rk(['ID_SAP_FORNECEDOR']);
+    const _kQ18  = _rk(['Q18']);
+    const _kVlr  = _rk(['VALOR_PEDIDO','VALOR_PEDIDOFINAL','VALOR_PEDIDO_FINAL']);
+    const _kFat  = _rk(['FATURAMENTO_MINIMO']);
+    const _kPos  = _rk(['POSICAO_FORNECEDOR']);
+    const _kCnpj = _rk(['CNPJ']);
+    const _kForn = _rk(['NOME_FORNECEDOR']);
+    const _kIop  = _rk(['ITEM_OPORTUNIDADE']);
+    const _kSeg  = _rk(['SEGMENTO_FAMILIA']);
+    // 03/12 — no arquivo que o Montar base gera (e que é o que ele sobe
+    // no Radar) esta data se chama FECHAMENTO: é a
+    // DATA_ENCERRAMENTO_OPORTUNIDADE do levelboard, já em dd/mm/aaaa, e
+    // é dela que sai a coluna PRAZO. Os outros nomes ficam para quem
+    // subir o arquivo cru.
+    const _kEnc  = _rk(['FECHAMENTO','DATA_DE_ENCERRAMENTO','DATA_ENCERRAMENTO',
+                        'DATA_ENCERRAMENTO_OPORTUNIDADE','DATA_FECHAMENTO']);
+    const _rv = function(r, k){ var v = k ? r[k] : ''; return v == null ? '' : v; };
+
     const rows=raw.filter(r=>r['RC']&&r['RC']!=='RC').map(r=>({
       analista_auto: String(r['STATUS MAPA ']||r['ANALISTA_AUTOMATICO']||'').trim(),
       rc:            String(r['RC']||'').trim(),
@@ -38339,16 +38470,29 @@ async function radarOnFile(file){
       // pelo nome; se o arquivo não tiver um nome reconhecível, caio na
       // posição (P = 16ª coluna), que é onde ela está na planilha dele.
       encerra:       (()=>{
-        const k = Object.keys(r).find(k => {
-          const n = cpNormCab(k);
-          return n.indexOf('ENCERRAMENTO') !== -1
-              || (n.indexOf('DATA') !== -1 && n.indexOf('ENCERRA') !== -1);
-        });
-        let v = k ? r[k] : (_radarCols[15] ? r[_radarCols[15]] : '');
+        // SÓ pelo nome da coluna. Antes eu caía na posição 16 (coluna P)
+        // quando o nome não aparecia — e isso é pior do que não ter o
+        // dado: num arquivo com outro layout a coluna 16 é outra coisa
+        // qualquer, e os meses sairiam errados sem ninguém perceber.
+        if (!_kEnc) return '';
+        let v = r[_kEnc];
         if (v instanceof Date) return v.toISOString().slice(0, 10);
+        if (typeof v === 'number') return v;        // série do Excel
         v = String(v == null ? '' : v).trim();
         return (v === '#N/A' || v === 'nan' || v === '0') ? '' : v;
       })(),
+      // o fornecedor daquela linha — é o que a Análise Abrir PATEC usa
+      id_sap:     String(_rv(r, _kSap)).trim(),
+      q18_mapa:   String(_rv(r, _kQ18)).trim(),
+      nome_forn:  String(_rv(r, _kForn)).trim(),
+      cnpj_forn:  String(_rv(r, _kCnpj)).trim(),
+      posicao:    String(_rv(r, _kPos)).trim(),
+      vlr_pedido: String(_rv(r, _kVlr)).trim(),
+      fat_min:    String(_rv(r, _kFat)).trim(),
+      seg_familia:String(_rv(r, _kSeg)).trim(),
+      // o item da oportunidade pelo NOME da coluna (R), e não pela
+      // posição: é esta a chave que casa com as outras bases
+      item_oport: String(_rv(r, _kIop)).trim(),
     }));
 
     // Debug: log column names from first row to help identify FAMILIA L OU Q
@@ -38360,6 +38504,14 @@ async function radarOnFile(file){
       console.log('[RADAR] familia_lq do primeiro item:', rows[0]?.familia_lq);
     }
     _radarDados=rows;
+    // as colunas que o arquivo trouxe — é o que a tela mostra quando
+    // uma coluna esperada não aparece
+    _radarColunas = _radarCols.slice();
+    _radarEncCol = _kEnc || '';
+    try {
+      localStorage.setItem(_lsMod('patec_radar_colunas'), JSON.stringify(_radarColunas));
+      localStorage.setItem(_lsMod('patec_radar_enc_col'), _radarEncCol);
+    } catch(e){}
     _radarTs=new Date().toISOString();
     localStorage.setItem(_lsMod('patec_radar_upload_ts'), _radarTs);
     localStorage.setItem(_lsMod('patec_radar_upload_nome'), file.name);
@@ -56516,10 +56668,27 @@ async function aagUpload(chave, file){
     if (chave === 'backlog') {
       try { _frn = await cfmGuardarDoBacklog(novo); } catch (e) { console.warn('backlog/forn:', e); }
     }
+    // 03/12 — a data de encerramento da oportunidade vive no levelboard
+    // (coluna AK) e o levelboard é upload do dia, que não fica guardado.
+    // Guardo só o par item → data: é o que a Saúde da Carteira precisa
+    // em qualquer dia, e cabe em poucos blocos.
+    var _enc = null;
+    if (chave === 'level') {
+      try { _enc = await scGuardarEncerramento(novo); } catch (e) { console.warn('level/enc:', e); }
+    }
     if (AAG_GUARDADAS.indexOf(chave) !== -1) aagGuardar(chave);
     if (st) st.innerHTML = '<span style="color:var(--vd)">✓ ' + cpEsc(file.name) + ' — '
       + cpNum(_aagArq[chave].linhas.length) + ' linhas na aba <strong>'
       + cpEsc(melhor.aba) + '</strong>'
+      + (_enc
+          ? (_enc.n
+              ? ' <span style="color:var(--vd)">· ' + cpNum(_enc.n) + ' data(s) de '
+                + 'encerramento guardadas (coluna ' + cpEsc(_enc.coluna) + ')'
+                + (_enc.porLetra ? ' — achei pela POSIÇÃO AK, confira se é essa mesmo' : '')
+                + '</span>'
+              : ' <span style="color:var(--am)">· ⚠ não achei a coluna de encerramento da '
+                + 'oportunidade (' + cpEsc(_enc.erro || 'sem coluna') + ')</span>')
+          : '')
       + (novo.somou !== undefined
           ? ' (' + cpNum(novo.novas) + ' nova(s), ' + cpNum(novo.trocadas)
             + ' já existia(m), nada duplicado)'
@@ -85601,8 +85770,150 @@ var SC_SAUDE = [
 var SC_MESES = ['janeiro','fevereiro','março','abril','maio','junho','julho',
                 'agosto','setembro','outubro','novembro','dezembro'];
 
+// ════════════════════════════════════════════════════════════════
+// A DATA DE ENCERRAMENTO DA OPORTUNIDADE (03/12)
+//
+// André: "para montar eu vou precisar que você comece a ler a coluna
+// encerramento da oportunidade (coluna AK) do levelboard — pois aí eu
+// vou conseguir fazer a análise % que preciso."
+//
+// O levelboard é upload do dia e não fica guardado entre as sessões.
+// A Saúde da Carteira, não: ela é consultada em qualquer dia. Então no
+// upload do levelboard eu guardo só o par ITEM → DATA, que é pequeno,
+// e a tabela de meses lê daí quando o arquivo do Radar não trouxe a
+// data. A rosca de prazo continua como está — ela vem da coluna PRAZO.
+var SC_ENC_DOC = 'enc_oportunidade';
+var SC_ENC_BLOCO = 3000;
+var _scEnc = { pares:{}, n:0, arquivo:'', quando:'', coluna:'',
+               carregado:false, buscando:false, erro:'' };
+
+// a chave do item, igual dos dois lados
+function scEncChave(rc, seq, op, iop){
+  return [rc, seq, op, iop].map(function(v){
+    var t = String(v == null ? '' : v).trim().replace(/\.0+$/, '');
+    if (t === '—') t = '';
+    if (/^\d+$/.test(t)) t = t.replace(/^0+(?=\d)/, '');
+    return t;
+  }).join('|');
+}
+function scEncChaveDoRadar(r){
+  // o item da oportunidade: pelo nome quando existe; o antigo é pego
+  // por posição e em alguns layouts traz a própria oportunidade
+  var iop = String((r && r.item_oport) || '').trim();
+  if (!iop) {
+    var w = String((r && r.item_op) || '').trim();
+    iop = (w && w === String((r && r.num_oport) || '').trim()) ? '' : w;
+  }
+  return scEncChave(r.rc, r.seq, r.num_oport, iop);
+}
+
+// guarda, no upload do levelboard, só o que a Saúde precisa
+async function scGuardarEncerramento(d){
+  var out = { n:0, coluna:'', porLetra:false, erro:'' };
+  try {
+    if (!d || !(d.linhas || []).length) { out.erro = 'levelboard vazio'; return out; }
+    var c = {
+      rc:  aagCol(d.cab, ['RC']), seq: aagCol(d.cab, ['SEQ']),
+      op:  aagCol(d.cab, ['NUMERO_OPORTUNIDADE','OPORTUNIDADE']),
+      iop: aagCol(d.cab, ['ITEM_OPORTUNIDADE','ITEM_DA_OPORTUNIDADE','ITEM_OP'])
+    };
+    var ie = aagCol(d.cab, ['DATA_ENCERRAMENTO_OPORTUNIDADE','ENCERRAMENTO_OPORTUNIDADE',
+                            'DATA_DE_ENCERRAMENTO','DATA_ENCERRAMENTO']);
+    // ele apontou a coluna AK; se o nome não aparecer, é por ela que eu
+    // vou — e a tela DIZ que foi pela posição, para ele conferir
+    if (ie === -1 && (d.cab || []).length > 36) { ie = 36; out.porLetra = true; }
+    if (ie === -1) { out.erro = 'não achei a coluna de encerramento'; return out; }
+    out.coluna = String((d.cab || [])[ie] || 'AK');
+    if (c.rc === -1) { out.erro = 'o levelboard não tem a coluna RC'; return out; }
+    var pares = [], vistos = {};
+    d.linhas.forEach(function(l){
+      var dt = aagDataISO(l[ie]);
+      if (!dt) return;
+      var k = scEncChave(l[c.rc], c.seq === -1 ? '' : l[c.seq],
+                         c.op === -1 ? '' : l[c.op], c.iop === -1 ? '' : l[c.iop]);
+      if (!k || vistos[k]) return;
+      vistos[k] = 1;
+      pares.push([k, dt]);
+    });
+    out.n = pares.length;
+    if (!pares.length) { out.erro = 'a coluna veio sem nenhuma data legível'; return out; }
+    _scEnc = { pares:{}, n:pares.length, arquivo:d.nome || '', quando:new Date().toISOString(),
+               coluna:out.coluna, carregado:true, buscando:false, erro:'' };
+    pares.forEach(function(x){ _scEnc.pares[x[0]] = x[1]; });
+    var db = getDB();
+    if (!db) { out.erro = 'sem Firebase: vale só nesta sessão'; return out; }
+    var n = Math.ceil(pares.length / SC_ENC_BLOCO);
+    for (var i = 0; i < n; i++) {
+      await db.collection('enc_blocos').doc(SC_ENC_DOC + '_' + i)
+        .set({ i:i, pares: pares.slice(i * SC_ENC_BLOCO, (i + 1) * SC_ENC_BLOCO) });
+    }
+    await db.collection('config').doc(SC_ENC_DOC).set({
+      blocos:n, n:pares.length, coluna:out.coluna, arquivo:d.nome || '',
+      atualizadoEm:new Date().toISOString(), atualizadoPor:cpQuem() });
+  } catch (e) {
+    out.erro = String((e && (e.message || e.code)) || e);
+    console.warn('scGuardarEncerramento:', e);
+  }
+  return out;
+}
+
+async function scCarregarEncerramento(forcar){
+  if (_scEnc.buscando) return _scEnc;
+  if (_scEnc.carregado && !forcar) return _scEnc;
+  _scEnc.buscando = true;
+  try {
+    var db = getDB();
+    if (!db) { _scEnc.buscando = false; _scEnc.carregado = true;
+               _scEnc.erro = 'sem conexão'; return _scEnc; }
+    var meta = await db.collection('config').doc(SC_ENC_DOC).get();
+    if (!meta || !meta.exists) {
+      _scEnc = { pares:{}, n:0, arquivo:'', quando:'', coluna:'', carregado:true,
+                 buscando:false, erro:'' };
+      return _scEnc;
+    }
+    var m = meta.data() || {};
+    var pares = {};
+    for (var i = 0; i < (+m.blocos || 0); i++) {
+      var b = await db.collection('enc_blocos').doc(SC_ENC_DOC + '_' + i).get();
+      if (b && b.exists) (b.data().pares || []).forEach(function(x){ pares[x[0]] = x[1]; });
+    }
+    _scEnc = { pares:pares, n:Object.keys(pares).length, arquivo:m.arquivo || '',
+               quando:m.atualizadoEm || '', coluna:m.coluna || '', carregado:true,
+               buscando:false, erro:'' };
+  } catch (e) {
+    _scEnc.buscando = false; _scEnc.carregado = true;
+    _scEnc.erro = String((e && (e.message || e.code)) || e);
+    console.warn('scCarregarEncerramento:', e);
+  }
+  return _scEnc;
+}
+
+// Quando a data vem como TEXTO, 11/03/26 pode ser 11 de março ou 3 de
+// novembro. A coluna inteira decide: se alguma linha tem o primeiro
+// número acima de 12, é dia/mês; se alguma tem o segundo acima de 12,
+// é mês/dia (foi o caso do MAPA de 03/12, que vem em M/D/YY). Chutar
+// linha a linha jogaria metade dos itens no mês errado.
+var _scFmtData = '';
+function scDetectarFormato(rows){
+  var d = 0, m = 0;
+  (rows || []).forEach(function(r){
+    var t = String((r && r.encerra) || '').trim();
+    var x = t.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})/);
+    if (!x) return;
+    if (+x[1] > 12) d++;
+    else if (+x[2] > 12) m++;
+  });
+  _scFmtData = (d > m) ? 'dmy' : (m > d ? 'mdy' : (d ? 'dmy' : ''));
+  return _scFmtData;
+}
+
 function scMesDe(r){
   var v = r && r.encerra;
+  // o arquivo do Radar nem sempre traz a data; aí vale a que foi
+  // guardada do levelboard (coluna de encerramento da oportunidade)
+  if (v == null || v === '') {
+    try { v = _scEnc.pares[scEncChaveDoRadar(r)] || ''; } catch (e) { v = ''; }
+  }
   if (v == null || v === '') return '';
   if (v instanceof Date && !isNaN(v)) {
     return v.getFullYear() + '-' + String(v.getMonth() + 1).padStart(2, '0');
@@ -85620,10 +85931,14 @@ function scMesDe(r){
   }
   var m = t.match(/^(\d{4})-(\d{2})/);            // 2026-09-15
   if (m) return m[1] + '-' + m[2];
-  m = t.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})/);   // 15/09/2026
+  m = t.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})/);   // 15/09/2026 ou 11/18/26
   if (m) {
     var ano = m[3].length === 2 ? ('20' + m[3]) : m[3];
-    return ano + '-' + String(m[2]).padStart(2, '0');
+    var mes = m[2];
+    if (+m[1] > 12) mes = m[2];                   // 18/11 → só pode ser dia/mês
+    else if (+m[2] > 12) mes = m[1];              // 11/18 → só pode ser mês/dia
+    else if (_scFmtData === 'mdy') mes = m[1];    // a coluna inteira é mês/dia
+    return ano + '-' + String(mes).padStart(2, '0');
   }
   var dt = new Date(t);
   if (!isNaN(dt)) return dt.getFullYear() + '-' + String(dt.getMonth() + 1).padStart(2, '0');
@@ -85669,6 +85984,14 @@ function scDesenharMeses(rows){
   var el = document.getElementById('sc-meses');
   if (!el) return;
   var m = scMesesTabela(rows);
+  // de onde saiu a data de cada item: do próprio arquivo do Radar ou do
+  // levelboard guardado. Dizer isso evita a pergunta "esse número é de
+  // quando?"
+  var doRadar = 0, doLevel = 0;
+  (rows || []).forEach(function(r){
+    if (r && r.encerra !== undefined && r.encerra !== '') { doRadar++; return; }
+    try { if (_scEnc.pares[scEncChaveDoRadar(r)]) doLevel++; } catch (e) {}
+  });
   var h = '<div class="cd">'
     + '<div class="cd-t" style="justify-content:space-between">'
     +   '<span>📅 Encerramento por mês — peso no filtro</span>'
@@ -85676,9 +85999,19 @@ function scDesenharMeses(rows){
                         : '')
     + '</div>'
     + '<div style="font-size:10.5px;color:var(--tx2);margin-bottom:.8rem">'
-    +   'Coluna <strong>Data de encerramento</strong> do mapa (col. P). O % é sobre os '
-    +   '<strong>' + scNum(m.total) + '</strong> itens do filtro — as linhas somam 100%. '
-    +   'O <strong>+</strong> abre as RCs do mês.</div>';
+    +   (doLevel
+          ? 'Coluna <strong>' + scEsc(_scEnc.coluna || 'de encerramento da oportunidade')
+            + '</strong> do <strong>levelboard</strong>, guardada no último upload do Montar '
+            + 'base' + (_scEnc.quando ? ' (' + scEsc(new Date(_scEnc.quando)
+                .toLocaleDateString('pt-BR')) + ')' : '')
+            + (doRadar ? ' — e ' + scNum(doRadar) + ' item(ns) pela coluna <strong>'
+                         + scEsc(_radarEncCol || 'de encerramento') + '</strong> do próprio '
+                         + 'Radar' : '') + '. '
+          : 'Coluna <strong>' + scEsc(_radarEncCol || 'de data de encerramento')
+            + '</strong> do arquivo do Radar. ')
+    +   'O % é sobre os <strong>' + scNum(m.total) + '</strong> itens do filtro — as linhas '
+    +   'somam 100%. O <strong>+</strong> abre as RCs do mês. A rosca de prazo acima '
+    +   'continua vindo da coluna PRAZO, como sempre.</div>';
   if (!m.total) {
     el.innerHTML = h + '<div style="font-size:12px;color:var(--tx2)">Nenhum item no filtro.</div></div>';
     return;
@@ -85689,9 +86022,35 @@ function scDesenharMeses(rows){
     return;
   }
   if (!m.lista.length) {
-    el.innerHTML = h + '<div style="font-size:12px;color:var(--am)">⚠ Os ' + scNum(m.semData)
-      + ' itens do filtro estão sem data de encerramento. Se o mapa foi subido antes de '
-      + '03/12, suba-o de novo: a coluna P só passou a ser lida a partir dessa data.</div></div>';
+    // dizer POR QUE está vazio: ou o arquivo não tem a coluna, ou tem e
+    // o que está gravado é de antes de 03/12
+    var temCol = !!_radarEncCol;
+    var cols = (_radarColunas || []);
+    el.innerHTML = h + '<div style="font-size:12px;color:var(--am);line-height:1.8">⚠ Os '
+      + scNum(m.semData) + ' itens do filtro estão sem data de encerramento.<br>'
+      + (temCol
+          ? 'O arquivo do Radar TEM a coluna <strong>' + scEsc(_radarEncCol) + '</strong>, '
+            + 'mas o que está gravado foi subido antes de 03/12, quando ela passou a ser '
+            + 'lida. <strong>Suba o Radar de novo</strong> e a tabela enche.'
+          : 'Nem o arquivo do Radar nem o levelboard guardado têm a data desses itens. '
+            + (_scEnc.n
+                ? 'O levelboard guardado tem ' + scNum(_scEnc.n) + ' data(s), mas nenhuma '
+                  + 'casou com estes itens — confira se o levelboard é do mesmo dia. '
+                : 'Suba o <strong>levelboard</strong> no Montar base: eu guardo a coluna de '
+                  + 'encerramento da oportunidade (AK) e a tabela passa a sair dela. ')
+            + 'O arquivo do Radar que está carregado <strong>não tem</strong> uma coluna de '
+            + 'data de encerramento. Eu procuro por <code>Fechamento</code> (é o nome no '
+            + 'arquivo que o Montar base gera), <code>DATA_DE_ENCERRAMENTO</code>, '
+            + '<code>DATA_ENCERRAMENTO</code> ou '
+            + '<code>DATA_ENCERRAMENTO_OPORTUNIDADE</code> — pelo NOME, nunca pela posição, '
+            + 'para não ler a coluna errada calado.'
+            + (cols.length
+                ? '<br><span style="color:var(--tx2)">As colunas do último arquivo: '
+                  + cols.slice(0, 40).map(function(c){ return scEsc(c); }).join(' · ')
+                  + (cols.length > 40 ? ' …' : '') + '</span>'
+                : '<br><span style="color:var(--tx2)">Suba o Radar de novo para eu conseguir '
+                  + 'listar as colunas do seu arquivo aqui.</span>'))
+      + '</div></div>';
     return;
   }
   var max = m.lista.reduce(function(t, x){ return Math.max(t, x.n); }, 0);
@@ -85960,6 +86319,7 @@ function scDesenhar(){
   if (!elT || !elC) return;
   cuIxLimpar();
   var base = scBase(), rows = scRows(), total = rows.length;
+  scDetectarFormato(base);     // o formato da data é da coluna, não da linha
   var lista = scStatusLista();
 
   // cabeçalho: de que mapa saiu isto
@@ -86246,9 +86606,15 @@ async function scAbrir(){
     try { if (typeof _govUrgGarantirDados === 'function') await _govUrgGarantirDados(); } catch (e) {}
     scDesenhar();
   }
+  // a data de encerramento guardada do levelboard — só busca uma vez
+  if (!_scEnc.carregado && !_scEnc.buscando) {
+    await scCarregarEncerramento();
+    scDesenhar();
+  }
 }
 async function scRecarregar(){
   try { if (typeof fbCarregarRadar === 'function') await fbCarregarRadar(); } catch (e) {}
+  try { await scCarregarEncerramento(true); } catch (e) {}
   _scAberto = '';
   scDesenhar();
 }
@@ -86306,7 +86672,18 @@ function apBase(){
     return !_apFila || f === _apFila;
   });
 }
-function apChave4(r){ return [apN(r.rc), apN(r.seq), apN(r.num_oport), apN(r.item_op)].join('|'); }
+// O item da oportunidade: o campo lido pelo NOME da coluna vem
+// primeiro. O item_op antigo é pego por posição (coluna N) e em alguns
+// layouts traz a própria oportunidade — com ele a chave não casa com
+// base nenhuma.
+function apItemOp(r){
+  var v = String((r && r.item_oport) || '').trim();
+  if (v) return apN(v);
+  var w = apN(r && r.item_op);
+  // se o "item" for igual à oportunidade, é a coluna errada
+  return (w && w === apN(r && r.num_oport)) ? '' : w;
+}
+function apChave4(r){ return [apN(r.rc), apN(r.seq), apN(r.num_oport), apItemOp(r)].join('|'); }
 function apChave3(r){ return [apN(r.rc), apN(r.seq), apN(r.num_oport)].join('|'); }
 
 // ── a base dos fornecedores: o MONTAR BASE ──────────────────────
@@ -86520,6 +86897,33 @@ function apBloqueioLinha(item, l, q18){
   return '';
 }
 
+// O MAPA que ele sobe é por LINHA DE FORNECEDOR: cada linha já traz
+// ID SAP, Q18, valor do pedido, faturamento mínimo e o segmento. Então
+// ele é a primeira fonte de fornecedor — e a melhor, porque é o mesmo
+// arquivo que define quais itens estão nas filas de abrir. O Backlog
+// entra só para o item que o mapa não souber responder (sem ID SAP).
+//
+// André, 03/12: os 1.031 itens caíram todos em "sem base" porque a
+// base montada só tem o que já passou pelo PATEC — e item de ABRIR
+// PATEC, por definição, ainda não passou.
+function apTemFornNoMapa(r){
+  return !!(String(r.id_sap || '').trim() || String(r.vlr_pedido || '').trim());
+}
+function apLinhaDoMapa(r){
+  return { rc:apN(r.rc), seq:apN(r.seq), op:apN(r.num_oport), iop:apItemOp(r),
+    idSap: String(r.id_sap || '').trim(),
+    cnpj:  String(r.cnpj_forn || '').trim(),
+    forn:  String(r.nome_forn || '').trim(),
+    pos:   String(r.posicao || '').trim(),
+    fatMin:    aagNum(r.fat_min),
+    vlrPedido: aagNum(r.vlr_pedido),
+    // no MAPA a coluna Q18 traz o NOME do fornecedor quando ele está
+    // impedido, e vem vazia quando não está
+    q18Linha:  String(r.q18_mapa || '').trim() ? 'Impedido' : '',
+    segLinha:  String(r.seg_familia || '').trim(),
+    stLinha:   null, doMapa:true };
+}
+
 // ── a análise ────────────────────────────────────────────────────
 function apAnalisar(){
   var base = apBase();
@@ -86537,17 +86941,34 @@ function apAnalisar(){
     var k3 = p[0] + '|' + p[1] + '|' + p[2];
     (p3[k3] = p3[k3] || []).push.apply(p3[k3], bk.porItem[k]);
   });
+  // o mapa vem por linha de fornecedor: agrupo por item antes de
+  // julgar, senão o mesmo item seria contado uma vez por proposta
+  var grupos = {}, ordem = [];
   base.forEach(function(r){
-    var item = { rc:aagId(r.rc), seq:aagId(r.seq), op:aagId(r.num_oport), iop:aagId(r.item_op),
+    var ch = apChave4(r);
+    if (!grupos[ch]) { grupos[ch] = []; ordem.push(ch); }
+    grupos[ch].push(r);
+  });
+  out.linhasMapa = base.length;
+  out.total = ordem.length;
+  ordem.forEach(function(ch){
+    var linhas = grupos[ch];
+    var r = linhas[0];
+    var item = { rc:apN(r.rc), seq:apN(r.seq), op:apN(r.num_oport), iop:apItemOp(r),
                  familia:String(r.familia || '').trim(),
-                 segmento:String(r.seguimento || '').trim() };
-    var ch = [item.rc, item.seq, item.op, item.iop].join('|');
-    var g = bk.porItem[ch];
-    if (!g || !g.length) {
-      g = p3[item.rc + '|' + item.seq + '|' + item.op];
-      if (g && g.length) out.por3++;
+                 segmento:String(r.seg_familia || r.seguimento || '').trim() };
+    // 1ª fonte: as próprias linhas do mapa
+    var g = linhas.filter(apTemFornNoMapa).map(apLinhaDoMapa);
+    if (g.length) out.doMapa = (out.doMapa || 0) + 1;
+    else {
+      g = bk.porItem[ch];
+      if (!g || !g.length) {
+        g = p3[item.rc + '|' + item.seq + '|' + item.op];
+        if (g && g.length) out.por3++;
+      }
     }
     var o = { r:r, chave:ch, fila:apFilaDe(r), familia:item.familia, segmento:item.segmento,
+              linhas:linhas.length,
               fornecedores:(g || []).length, vivos:0, motivos:{}, veredito:'', porque:'',
               lista:(g || []) };
     // idas ao mercado: o levelboard primeiro (coluna AM), o mapa como
@@ -86562,7 +86983,7 @@ function apAnalisar(){
       o.idasFonte = o.idas ? 'mapa' : '';
       if (o.idas) out.idasDoMapa++;
     }
-    if (!bk.ok || !g || !g.length) {
+    if (!g || !g.length) {
       o.veredito = 'sem'; out.sem.push(o); out.itens.push(o); return;
     }
     g.forEach(function(l){
@@ -86797,6 +87218,9 @@ var AP_COLS = [
       return f ? f.t : ''; } },
   { t:'Idas ao mercado', v:function(o){ return o.idas === '' ? '' : Number(o.idas) || o.idas; } },
   { t:'Fornecedores',    v:function(o){ return o.fornecedores; } },
+  { t:'Fornecedor',      v:function(o){
+      var l = (o.lista || [])[0];
+      return (o.lista || []).length === 1 && l ? (l.forn || l.idSap || '') : ''; } },
   { t:'Aproveitáveis',   v:function(o){ return o.veredito === 'sem' ? '' : o.vivos; } },
   { t:'Veredito',        v:function(o){
       return o.veredito === 'liberar' ? 'Não vale abrir'
@@ -86862,6 +87286,8 @@ function apDesenhar(){
         dt = 'mapa subido em ' + new Date(_radarTs).toLocaleString('pt-BR');
     } catch (e) {}
     fonte.innerHTML = apNum(a.total) + ' item(ns) nas duas filas'
+      + (a.linhasMapa && a.linhasMapa !== a.total
+          ? ' (' + apNum(a.linhasMapa) + ' linhas do mapa)' : '')
       + (dt ? ' · ' + apEsc(dt) : '')
       + (a.bk.ok
           ? ' · ' + apEsc(a.bk.rotulo) + ' com <b>' + apNum(a.bk.linhas) + '</b> linha(s)'
@@ -86880,19 +87306,23 @@ function apDesenhar(){
     else if (!a.total)
       p.push('<span style="color:var(--am)">⚠ O mapa de hoje não tem nenhum item nas filas '
         + 'de abrir PATEC' + (_apFila ? ' (com este filtro de fila)' : '') + '.</span>');
-    if (!a.bk.ok)
+    if (a.doMapa)
+      p.push('<span style="color:var(--tx2)">Os fornecedores de <strong>' + apNum(a.doMapa)
+        + '</strong> item(ns) vieram do <strong>próprio mapa</strong> — ele é por linha de '
+        + 'fornecedor e já traz ID SAP, Q18, valor do pedido e faturamento mínimo.</span>');
+    if (!a.bk.ok && !a.doMapa)
       p.push('<span style="color:var(--vm)">✗ ' + apEsc(a.bk.erro) + '. Suba o Backlog em '
         + '<strong>Montar base</strong> (ou a base montada no Upload Backlog) e volte '
         + 'aqui.</span>');
     else if (a.sem.length)
       p.push('<span style="color:var(--am)">⚠ ' + apNum(a.sem.length) + ' item(ns) das filas '
-        + 'não têm nenhuma linha de fornecedor na ' + apEsc(a.bk.rotulo) + ' — eles ficam no '
-        + 'card "Sem base de fornecedores", fora do veredito.</span>');
-    if (a.bk.ok && !a.q18.ok && !a.bk.temQ18)
+        + 'não têm fornecedor nem no mapa nem na base montada — eles ficam no card '
+        + '"Sem base de fornecedores", fora do veredito.</span>');
+    if (!a.doMapa && a.bk.ok && !a.q18.ok && !a.bk.temQ18)
       p.push('<span style="color:var(--vm)">✗ A Q18 não está carregada no Montar base — a '
         + 'condição "fornecedor impedido" não está valendo, e ela costuma ser a que mais '
         + 'tira item.</span>');
-    if (a.bk.ok && a.bk.fonte === 'upload')
+    if (!a.doMapa && a.bk.ok && a.bk.fonte === 'upload')
       p.push('<span style="color:var(--tx2)">A base de fornecedores veio do <strong>Upload '
         + 'Backlog</strong> (a base montada), que já traz a Q18 e o status da família '
         + 'resolvidos. Se o Backlog do Montar base estiver carregado, ele tem preferência.'
@@ -86914,7 +87344,7 @@ function apDesenhar(){
         + '.</span>');
     }
     var _fam = a.fam && a.fam.r;
-    if (a.bk.ok) {
+    if (a.bk.ok || a.doMapa) {
       if (!_fam || !_fam.temBase)
         p.push('<span style="color:var(--am)">⚠ Sem a Consulta Família eu não sei o status do '
           + 'fornecedor na família — essa condição não está valendo.</span>');
@@ -86949,9 +87379,10 @@ function apDesenhar(){
       + '<strong>acima do limite DPV (' + apNum(AAG_DPV_LIMITE) + ')</strong> e '
       + '<strong>faturamento mínimo</strong> — as quatro na mesma ordem do Analista Completo. '
       + 'Fornecedor barrado SÓ pelo parecer continua contando como de pé: sem laudo, ele ainda '
-      + 'pode ser aprovado.<br>Os fornecedores e a Q18 vêm do <strong>Montar base</strong>, e o '
-      + 'status na família, da <strong>Consulta Família</strong> — as mesmas bases que a '
-      + 'montagem do Analista Completo usa.';
+      + 'pode ser aprovado.<br>Os fornecedores e a Q18 saem do <strong>próprio mapa</strong> '
+      + '(ele vem por linha de fornecedor); quando o mapa não tem a linha, valem o '
+      + '<strong>Backlog do Montar base</strong> ou a base montada do Upload Backlog. O '
+      + 'status na família vem da <strong>Consulta Família</strong>.';
   }
 }
 
