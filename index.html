@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '02/12 21:00';
+var GTO_BUILD = '03/12 10:40';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -7078,6 +7078,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--azm);box
         <button id="gov-main-tab-detpatec" onclick="govMainTab('detpatec',this)" style="padding:.6rem 1.4rem;font-size:13px;font-weight:700;border:none;background:none;cursor:pointer;color:var(--tx2);border-bottom:3px solid transparent;margin-bottom:-2px">📋 Detalhamento do Patec</button>
         <button id="gov-main-tab-urg" onclick="govMainTab('urg',this)" style="padding:.6rem 1.4rem;font-size:13px;font-weight:700;border:none;background:none;cursor:pointer;color:var(--tx2);border-bottom:3px solid transparent;margin-bottom:-2px">🚦 Urgência</button>
         <button id="gov-main-tab-saude" onclick="govMainTab('saude',this)" style="padding:.6rem 1.4rem;font-size:13px;font-weight:700;border:none;background:none;cursor:pointer;color:var(--tx2);border-bottom:3px solid transparent;margin-bottom:-2px">📊 Saúde da Carteira</button>
+        <button id="gov-main-tab-abrirpatec" onclick="govMainTab('abrirpatec',this)" style="padding:.6rem 1.4rem;font-size:13px;font-weight:700;border:none;background:none;cursor:pointer;color:var(--tx2);border-bottom:3px solid transparent;margin-bottom:-2px">🔎 Análise Abrir PATEC</button>
       </div>
 
       <!-- ── ABA: COBRANÇA POR STATUS (exclusiva do módulo FAST) ── -->
@@ -7470,6 +7471,44 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--azm);box
         <div id="sc-cards" style="margin-bottom:1rem"></div>
         <div id="sc-detalhe"></div>
         <div id="sc-rodape" style="font-size:10.5px;color:var(--tx2);line-height:1.7;margin-top:.9rem"></div>
+      </div>
+
+      <!-- ── ABA: ANÁLISE ABRIR PATEC (03/12) ────────────────────
+           Um passo ANTES do PATEC: olha só as duas filas de abrir e
+           pergunta se vale a pena abrir. É o Tirar do Fluxo sem as
+           condições que dependem do parecer técnico. -->
+      <div id="gov-main-content-abrirpatec" style="display:none;--card:#fff">
+        <div class="cd" style="margin-bottom:1rem;border-top:3px solid var(--am)">
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px">
+            <div>
+              <div class="cd-t" style="margin:0">🔎 Análise Abrir PATEC</div>
+              <div style="font-size:11px;color:var(--tx2);margin-top:2px">
+                Vale a pena abrir PATEC deste item? A pergunta é feita <strong>antes</strong> do
+                parecer técnico, então as condições do PATEC (reprovado, cancelado) não entram —
+                só o que já dá para saber hoje: <strong>Q18</strong>,
+                <strong>reprovado/cancelado na família</strong>, <strong>acima do limite DPV</strong>
+                e <strong>faturamento mínimo</strong>. Se TODO fornecedor do item cai em uma
+                dessas, abrir o PATEC não muda nada.
+              </div>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <span id="ap-fonte" style="font-size:11px;color:var(--tx2)"></span>
+              <button class="btn btn-s" style="font-size:11px" onclick="apRecarregar()">↻ Atualizar</button>
+              <button class="btn btn-s" style="font-size:11px" onclick="apExportar()">⬇ Exportar</button>
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:.875rem">
+            <span style="font-size:11px;font-weight:700;color:var(--tx2);text-transform:uppercase;letter-spacing:.8px">Fila</span>
+            <div id="ap-filas" style="display:flex;gap:8px;flex-wrap:wrap"></div>
+          </div>
+          <div id="ap-aviso"></div>
+        </div>
+
+        <div id="ap-veredito" style="margin-bottom:1rem"></div>
+        <div id="ap-motivos" style="margin-bottom:1rem"></div>
+        <div id="ap-saude" style="margin-bottom:1rem"></div>
+        <div id="ap-detalhe"></div>
+        <div id="ap-rodape" style="font-size:10.5px;color:var(--tx2);line-height:1.7;margin-top:.9rem"></div>
       </div>
 
       <div id="gov-main-content-govnova" style="display:none">
@@ -43580,7 +43619,7 @@ function _govUrgPainelSync(){
 // vazio, parecendo tela quebrada em vez de tela que não é de lá.
 // A Urgência entrou na lista em 30/10 pelo mesmo motivo do Detalhamento:
 // ela lê o levelboard e o mapa do PATEC do ADLV, e no FAST abriria vazia.
-var GOV_ABAS_OCULTAS_FAST = ['gov', 'pc', 'sla', 'prazo', 'cobranca', 'detpatec', 'urg', 'saude'];
+var GOV_ABAS_OCULTAS_FAST = ['gov', 'pc', 'sla', 'prazo', 'cobranca', 'detpatec', 'urg', 'saude', 'abrirpatec'];
 
 // Abas cujo BOTÃO fica escondido em qualquer módulo. As telas continuam
 // inteiras e continuam sendo o destino do botão "abrir a tela" dos cards
@@ -43640,7 +43679,7 @@ function govMainTab(aba, btn){
     aba = 'gov'; btn = document.getElementById('gov-main-tab-gov');
   }
   // Alternar entre abas principais: Governança e Planilha Crítica
-  ['gov','pc','sla','prazo','cobranca','pedidos','govnova','detpatec','urg','saude'].forEach(t => {
+  ['gov','pc','sla','prazo','cobranca','pedidos','govnova','detpatec','urg','saude','abrirpatec'].forEach(t => {
     const content = document.getElementById('gov-main-content-'+t);
     const tabBtn  = document.getElementById('gov-main-tab-'+t);
     if(content) content.style.display = t===aba ? '' : 'none';
@@ -43658,6 +43697,7 @@ function govMainTab(aba, btn){
   if(aba==='detpatec') { if (typeof dpAbrir === 'function') dpAbrir(); }
   if(aba==='urg')      { if (typeof unAbrir === 'function') unAbrir(); }
   if(aba==='saude')    { if (typeof scAbrir === 'function') scAbrir(); }
+  if(aba==='abrirpatec'){ if (typeof apAbrir === 'function') apAbrir(); }
   if(typeof _fcAgendarVarredura==='function') _fcAgendarVarredura();
 }
 
@@ -56577,6 +56617,10 @@ async function aagSalvarUrgencia(idx){
 }
 
 // ── a classificação: a coluna D da planilha final, regra por regra ──
+// O teto do DPV, em um lugar só: a regra do Analista Completo e a
+// Análise Abrir PATEC precisam do mesmo número.
+var AAG_DPV_LIMITE = 92500;
+
 function aagClassificar(r, ae){
   var T = r.aprovado, U = r.q18;
   var M = aagNum(r.fatMin), N = aagNum(r.vlrPedido);
@@ -56596,7 +56640,7 @@ function aagClassificar(r, ae){
       ? 'NÃO ANALISAR-Fornecedor reprovado na família'
       : 'NÃO ANALISAR-Fornecedor cancelado na família';
   }
-  if (N > 92500)                   return 'NÃO ANALISAR-Valor acima do limite DPV';
+  if (N > AAG_DPV_LIMITE)          return 'NÃO ANALISAR-Valor acima do limite DPV';
   if (M > N)                       return 'NÃO ANALISAR-Faturamento mínimo';
   if (Q === 1) {
     if (mesmoFab && mesmoPn) return '1º MELHOR FORNECEDOR APTO-SEGUIR PARA PEDIDO-' + ae;
@@ -85874,6 +85918,518 @@ async function scRecarregar(){
   try { if (typeof fbCarregarRadar === 'function') await fbCarregarRadar(); } catch (e) {}
   _scAberto = '';
   scDesenhar();
+}
+
+// ════════════════════════════════════════════════════════════════
+// ANÁLISE ABRIR PATEC — a aba ao lado da Saúde da Carteira (03/12)
+//
+// André: "preciso criar uma análise para saber se os itens valem a
+// pena entrar em PATEC. Quero montar o Tirar do Fluxo dentro desta
+// aba; a única diferença é que a condição do PATEC aprovado/reprovado
+// não existe, pois ainda não teve o parecer técnico — é um passo
+// antes, para tentar diminuir a entrada de itens em PATEC. Preciso que
+// você faça a leitura do mesmo mapa da Saúde da Carteira, porém só as
+// filas Abrir PATEC idêntico não e Abrir PATEC grupo de mercadoria
+// obrigatória. Quero ver a saúde da carteira nestas filas e também a
+// visão de em qual posição da saúde estão as RCs que estão saindo."
+//
+// Duas bases, cada uma no que sabe responder:
+//   · o MAPA (_radarDados)  → quais itens estão nas duas filas, e a
+//     saúde deles (coluna PRAZO), na mesma régua da Saúde da Carteira;
+//   · o Analista Completo (_aacDados) → os FORNECEDORES de cada item,
+//     que é onde moram Q18, família, DPV e faturamento mínimo.
+//
+// A regra é a do Tirar do Fluxo (item sai quando nenhum fornecedor é
+// analisável), tirando as três linhas que dependem do parecer:
+// "Reprovado em PATEC", "PATEC Cancelado" e "verificar aprovação".
+// Sem o parecer, um fornecedor barrado SÓ por ele ainda pode ser
+// aprovado — então ele conta como vivo, e o item fica.
+var AP_FILAS = ['pateciden','patecgm'];
+var AP_MAX = 400;
+var _apFila = '';          // '' = as duas filas
+var _apAberto = '';
+var _apChart = null, _apChart2 = null;
+var _apCache = null;       // o resultado da última análise desenhada
+
+function apEsc(v){ return (typeof cpEsc === 'function') ? cpEsc(v) : String(v == null ? '' : v); }
+function apNum(v){ return (typeof cpNum === 'function') ? cpNum(v) : String(v); }
+
+// RC, item e oportunidade vêm com zero à esquerda em uma base e sem na
+// outra. Sem normalizar, metade dos itens cairia em "sem base".
+function apN(v){
+  var t = String(v == null ? '' : v).trim().replace(/\.0+$/, '');
+  if (t === '—') return '';
+  if (/^\d+$/.test(t)) t = t.replace(/^0+(?=\d)/, '');
+  return t;
+}
+function apFilaDe(r){
+  try { return mdStatusChave(String(r.analista_auto || '')); } catch (e) { return ''; }
+}
+function apBase(){
+  var base = (typeof _radarDados !== 'undefined' && _radarDados) ? _radarDados : [];
+  return base.filter(function(r){
+    var f = apFilaDe(r);
+    if (AP_FILAS.indexOf(f) === -1) return false;
+    return !_apFila || f === _apFila;
+  });
+}
+function apChave4(r){ return [apN(r.rc), apN(r.seq), apN(r.num_oport), apN(r.item_op)].join('|'); }
+function apChave3(r){ return [apN(r.rc), apN(r.seq), apN(r.num_oport)].join('|'); }
+
+// ── o motivo do bloqueio, sem o parecer ──────────────────────────
+var AP_MOTIVOS = [
+  { k:'q18',    t:'Fornecedor impedido na Q18',            ico:'🚫', cor:'var(--vm)' },
+  { k:'fam',    t:'Reprovado/cancelado na família',         ico:'👥', cor:'#8E44AD' },
+  { k:'dpv',    t:'Valor acima do limite DPV',              ico:'💰', cor:'var(--am)' },
+  { k:'fatmin', t:'Faturamento mínimo maior que o pedido',  ico:'📉', cor:'#E87722' }
+];
+function apMotivo(k){
+  for (var i = 0; i < AP_MOTIVOS.length; i++) if (AP_MOTIVOS[i].k === k) return AP_MOTIVOS[i];
+  return { k:k, t:k, ico:'•', cor:'var(--tx2)' };
+}
+
+// A mesma ordem de aagClassificar, pulando as três condições do
+// parecer. O ajuste de status feito à mão vale aqui também — é o
+// mesmo aacStatusEfetivo que o Analista Completo usa.
+function apBloqueioLinha(r){
+  var gv = function(c){ var v = _g(r, c); return v === '—' ? '' : v; };
+  if (aagIgual(gv('q18'), 'Impedido')) return 'q18';
+  var letras = '';
+  try { letras = aacStatusEfetivo(r).letras; } catch (e) { letras = ''; }
+  if (aagSegEntraNaRegra(gv('segmento_familia')) && aagStatusBloqueia(letras)) return 'fam';
+  var N = aagNum(gv('vlr_pedido')), M = aagNum(gv('fat_min'));
+  if (N > AAG_DPV_LIMITE) return 'dpv';
+  if (M > N) return 'fatmin';
+  return '';
+}
+
+// ── a análise ────────────────────────────────────────────────────
+function apAnalisar(){
+  var base = apBase();
+  var out = { itens:[], liberar:[], manter:[], sem:[], total:base.length,
+              temAA:false, linhasAA:0, por3:0, motivos:{} };
+  var aac = (typeof _aacDados !== 'undefined' && _aacDados) ? _aacDados : [];
+  out.temAA = !!aac.length;
+  out.linhasAA = aac.length;
+  var p4 = {}, p3 = {};
+  aac.forEach(function(l){
+    var k4 = [apN(_g(l,'rc')), apN(_g(l,'seq')), apN(_g(l,'op')), apN(_g(l,'itemop'))].join('|');
+    var k3 = [apN(_g(l,'rc')), apN(_g(l,'seq')), apN(_g(l,'op'))].join('|');
+    (p4[k4] = p4[k4] || []).push(l);
+    (p3[k3] = p3[k3] || []).push(l);
+  });
+  base.forEach(function(r){
+    var g = p4[apChave4(r)];
+    var por = '4';
+    // o item da OP falta em uma das bases com alguma frequência: antes
+    // de dizer "sem base", tento a chave sem ele — e a tela conta
+    // quantos entraram por aí
+    if (!g || !g.length) { g = p3[apChave3(r)]; por = '3'; if (g && g.length) out.por3++; }
+    var o = { r:r, chave:apChave4(r), fila:apFilaDe(r), casouPor:(g && g.length) ? por : '',
+              fornecedores:(g || []).length, vivos:0, motivos:{}, veredito:'', porque:'' };
+    if (!g || !g.length) { o.veredito = 'sem'; out.sem.push(o); out.itens.push(o); return; }
+    g.forEach(function(l){
+      var b = apBloqueioLinha(l);
+      if (!b) { o.vivos++; return; }
+      o.motivos[b] = (o.motivos[b] || 0) + 1;
+    });
+    o.veredito = o.vivos ? 'manter' : 'liberar';
+    o.porque = Object.keys(o.motivos).map(function(k){
+      return apMotivo(k).t + ' (' + o.motivos[k] + ')'; }).join(' · ');
+    if (o.veredito === 'liberar') {
+      out.liberar.push(o);
+      Object.keys(o.motivos).forEach(function(k){
+        (out.motivos[k] = out.motivos[k] || []).push(o); });
+    } else out.manter.push(o);
+    out.itens.push(o);
+  });
+  return out;
+}
+
+// ── os recortes (cada card e cada faixa da rosca) ────────────────
+function apCorte(k){
+  var a = _apCache || apAnalisar();
+  if (k === 'liberar') return { t:'Não vale abrir PATEC', itens:a.liberar };
+  if (k === 'manter')  return { t:'Seguir para PATEC', itens:a.manter };
+  if (k === 'sem')     return { t:'Sem base de fornecedores', itens:a.sem };
+  if (k === 'tudo')    return { t:'Todos os itens das duas filas', itens:a.itens };
+  if (String(k).indexOf('mot:') === 0) {
+    var mk = String(k).slice(4);
+    return { t:apMotivo(mk).t, itens:(a.motivos[mk] || []) };
+  }
+  // faixas da saúde: sd:<faixa> (carteira toda) e sl:<faixa> (só quem sai)
+  if (String(k).indexOf('sd:') === 0 || String(k).indexOf('sl:') === 0) {
+    var fk = String(k).slice(3);
+    var f = null;
+    SC_SAUDE.forEach(function(x){ if (x.k === fk) f = x; });
+    if (!f) return null;
+    var fonte = String(k).indexOf('sl:') === 0 ? a.liberar : a.itens;
+    return { t:f.t + (String(k).indexOf('sl:') === 0 ? ' · entre os que saem' : ''),
+             itens:fonte.filter(function(o){ return f.f(o.r); }) };
+  }
+  return null;
+}
+function apVer(k){
+  _apAberto = (_apAberto === k) ? '' : k;
+  apDesenhar();
+  if (_apAberto) {
+    var el = document.getElementById('ap-detalhe');
+    if (el && el.scrollIntoView) el.scrollIntoView({ behavior:'smooth', block:'nearest' });
+  }
+}
+function apFechar(){ _apAberto = ''; apDesenhar(); }
+function apMais(k){
+  return '<button onclick="apVer(\'' + k + '\')" title="Ver as RCs deste recorte"'
+    + ' style="position:absolute;top:6px;right:6px;width:22px;height:22px;border-radius:6px;'
+    + 'border:1px solid var(--brd);background:#fff;color:var(--azm);font-size:14px;'
+    + 'font-weight:800;cursor:pointer;line-height:1;padding:0">'
+    + (_apAberto === k ? '×' : '+') + '</button>';
+}
+function apFiltraFila(f){ _apFila = (_apFila === f) ? '' : f; _apAberto = ''; apDesenhar(); }
+
+// ── a tela ───────────────────────────────────────────────────────
+function apCard(k, ico, titulo, n, cor, fundo, sub){
+  return '<div style="position:relative;border:1.5px solid ' + cor + ';background:' + fundo
+    + ';border-radius:11px;padding:.75rem .85rem'
+    + (_apAberto === k ? ';box-shadow:0 0 0 2px var(--azm)' : '') + '">'
+    + apMais(k)
+    + '<div style="font-size:10.5px;font-weight:700;color:var(--tx2);text-transform:uppercase;'
+    +   'letter-spacing:.5px;padding-right:26px">' + ico + ' ' + apEsc(titulo) + '</div>'
+    + '<div style="font-size:26px;font-weight:800;color:' + cor + ';line-height:1.15">'
+    +   apNum(n) + '</div>'
+    + (sub ? '<div style="font-size:10px;color:var(--tx2);line-height:1.5">' + sub + '</div>' : '')
+    + '</div>';
+}
+
+function apDesenharFilas(){
+  var el = document.getElementById('ap-filas');
+  if (!el) return;
+  var base = (typeof _radarDados !== 'undefined' && _radarDados) ? _radarDados : [];
+  var conta = {};
+  base.forEach(function(r){ var f = apFilaDe(r);
+    if (AP_FILAS.indexOf(f) !== -1) conta[f] = (conta[f] || 0) + 1; });
+  var chip = function(f, nome, n, on){
+    return '<button onclick="apFiltraFila(\'' + f + '\')" style="font-size:11px;font-weight:700;'
+      + 'padding:5px 12px;border-radius:999px;cursor:pointer;border:1.5px solid '
+      + (on ? 'var(--azm)' : 'var(--brd)') + ';background:' + (on ? 'var(--azc)' : '#fff')
+      + ';color:' + (on ? 'var(--azm)' : 'var(--tx2)') + '">' + apEsc(nome)
+      + ' <span style="opacity:.75">' + apNum(n) + '</span></button>';
+  };
+  var tot = (conta.pateciden || 0) + (conta.patecgm || 0);
+  el.innerHTML = chip('', 'As duas', tot, !_apFila)
+    + chip('pateciden', mdStatusNome('pateciden'), conta.pateciden || 0, _apFila === 'pateciden')
+    + chip('patecgm', mdStatusNome('patecgm'), conta.patecgm || 0, _apFila === 'patecgm');
+}
+
+function apDesenharVeredito(a){
+  var el = document.getElementById('ap-veredito');
+  if (!el) return;
+  var pct = function(n){ return a.total ? Math.round(n / a.total * 100) : 0; };
+  el.innerHTML = '<div class="cd"><div class="cd-t" style="margin:0 0 .25rem">'
+    + '🧭 Vale a pena abrir?</div>'
+    + '<div style="font-size:10.5px;color:var(--tx2);margin-bottom:.8rem">'
+    +   'O item sai quando <strong>nenhum</strong> fornecedor dele passa pelas condições que '
+    +   'não dependem do parecer. Clique no <strong>+</strong> para ver as RCs.</div>'
+    + '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px">'
+    +   apCard('liberar', '🟢', 'Não vale abrir', a.liberar.length, 'var(--vd)', 'var(--vdc)',
+             pct(a.liberar.length) + '% dos itens · nenhum fornecedor aproveitável')
+    +   apCard('manter', '🔵', 'Seguir para PATEC', a.manter.length, 'var(--az)', 'var(--azc)',
+             pct(a.manter.length) + '% dos itens · pelo menos um fornecedor de pé')
+    +   apCard('sem', '⚪', 'Sem base de fornecedores', a.sem.length, 'var(--tx2)', 'var(--cin)',
+             'o Analista Completo não tem linha para estes itens')
+    +   apCard('tudo', '📦', 'Itens nas duas filas', a.total, 'var(--azm)', '#fff',
+             'o recorte do mapa que esta aba analisa')
+    + '</div></div>';
+}
+
+function apDesenharMotivos(a){
+  var el = document.getElementById('ap-motivos');
+  if (!el) return;
+  if (!a.liberar.length) { el.innerHTML = ''; return; }
+  var cards = AP_MOTIVOS.map(function(m){
+    var n = (a.motivos[m.k] || []).length;
+    if (!n) return '';
+    return apCard('mot:' + m.k, m.ico, m.t, n, m.cor, '#fff',
+      'itens que saem com pelo menos um fornecedor barrado assim');
+  }).filter(Boolean).join('');
+  el.innerHTML = '<div class="cd"><div class="cd-t" style="margin:0 0 .25rem">'
+    + '🔒 Por que esses itens saem</div>'
+    + '<div style="font-size:10.5px;color:var(--tx2);margin-bottom:.8rem">'
+    +   'Um item pode aparecer em mais de um motivo — cada fornecedor dele pode ter sido '
+    +   'barrado por uma coisa diferente.</div>'
+    + '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px">'
+    + cards + '</div></div>';
+}
+
+// A rosca da saúde: a da carteira das duas filas e, do lado, a mesma
+// rosca só com quem a análise manda sair. É a pergunta dele —
+// "em qual posição da saúde estão as RCs que estão saindo".
+function apRosca(id, titulo, itens, total, prefixo, nota){
+  var n = {};
+  SC_SAUDE.forEach(function(f){ n[f.k] = itens.filter(function(o){ return f.f(o.r); }).length; });
+  var tot = itens.length;
+  var pct = function(x){ return tot ? Math.round(x / tot * 100) : 0; };
+  var legenda = SC_SAUDE.map(function(f){
+    var k = prefixo + ':' + f.k;
+    var daCarteira = total ? total[f.k] : 0;
+    return '<div style="position:relative;border:1px solid var(--brd);border-radius:9px;'
+      + 'padding:.55rem .7rem;background:#fff'
+      + (_apAberto === k ? ';box-shadow:0 0 0 2px var(--azm)' : '') + '">'
+      + apMais(k)
+      + '<div style="display:flex;align-items:center;gap:7px;padding-right:24px">'
+      +   '<span style="width:11px;height:11px;border-radius:3px;background:' + f.cor
+      +   ';flex:0 0 auto"></span>'
+      +   '<span style="font-size:11px;font-weight:700;color:var(--tx)">' + apEsc(f.t) + '</span>'
+      + '</div>'
+      + '<div style="font-size:19px;font-weight:800;color:' + f.cor + ';margin-top:2px">'
+      +   apNum(n[f.k]) + ' <span style="font-size:12px">(' + pct(n[f.k]) + '%)</span></div>'
+      + (total
+          ? '<div style="font-size:9.5px;color:var(--tx2)">de ' + apNum(daCarteira)
+            + ' na carteira · ' + (daCarteira ? Math.round(n[f.k] / daCarteira * 100) : 0)
+            + '% saem</div>'
+          : '')
+      + '</div>';
+  }).join('');
+  return { n:n, html:'<div style="flex:1;min-width:300px">'
+    + '<div style="font-size:11.5px;font-weight:700;color:var(--tx);margin-bottom:.3rem">'
+    +   apEsc(titulo) + '</div>'
+    + '<div style="font-size:10px;color:var(--tx2);margin-bottom:.6rem;min-height:26px">'
+    +   nota + '</div>'
+    + '<div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">'
+    +   '<div style="position:relative;width:160px;height:160px;flex:0 0 auto">'
+    +     '<canvas id="' + id + '"></canvas>'
+    +     '<div style="position:absolute;inset:0;display:flex;flex-direction:column;'
+    +     'align-items:center;justify-content:center;pointer-events:none">'
+    +       '<div style="font-size:23px;font-weight:800;color:var(--az);line-height:1">'
+    +       apNum(tot) + '</div>'
+    +       '<div style="font-size:9.5px;color:var(--tx2)">itens</div>'
+    +     '</div>'
+    +   '</div>'
+    +   '<div style="flex:1;min-width:190px;display:grid;gap:7px">' + legenda + '</div>'
+    + '</div></div>' };
+}
+
+function apPintarRosca(id, n, guarda){
+  try {
+    if (guarda && guarda.c) { guarda.c.destroy(); guarda.c = null; }
+    var cv = document.getElementById(id);
+    if (!cv || typeof Chart === 'undefined') return null;
+    var tot = SC_SAUDE.reduce(function(t, f){ return t + n[f.k]; }, 0);
+    var vazio = tot === 0;
+    return new Chart(cv, {
+      type:'doughnut',
+      data:{ datasets:[{
+        data: vazio ? [1] : SC_SAUDE.map(function(f){ return n[f.k]; }),
+        backgroundColor: vazio ? ['#e0e0e0'] : SC_SAUDE.map(function(f){ return f.cor; }),
+        borderWidth:2, borderColor:'#fff', hoverOffset:7 }] },
+      options:{ cutout:'66%', animation:{ duration:400 },
+        plugins:{ legend:{ display:false }, tooltip:{ callbacks:{ label:function(ctx){
+          if (vazio) return ' Sem dados';
+          return ' ' + SC_SAUDE[ctx.dataIndex].t + ': ' + ctx.parsed
+               + ' (' + (tot ? Math.round(ctx.parsed / tot * 100) : 0) + '%)'; } } } } }
+    });
+  } catch (e) { console.warn('apPintarRosca:', e); return null; }
+}
+
+function apDesenharSaude(a){
+  var el = document.getElementById('ap-saude');
+  if (!el) return;
+  var r1 = apRosca('ap-rosca-1', '📊 Saúde da carteira nestas duas filas', a.itens, null,
+    'sd', 'Coluna <strong>PRAZO</strong> do mapa, na mesma régua da Saúde da Carteira.');
+  var r2 = apRosca('ap-rosca-2', '🟢 Onde estão as RCs que saem', a.liberar, r1.n,
+    'sl', 'As mesmas faixas, só com os itens que a análise manda sair — dá para ver se o que '
+        + 'sai é o vencido ou o que ainda está no prazo.');
+  el.innerHTML = '<div class="cd"><div style="display:flex;gap:22px;flex-wrap:wrap">'
+    + r1.html + r2.html + '</div></div>';
+  if (!_apChart) _apChart = { c:null };
+  if (!_apChart2) _apChart2 = { c:null };
+  _apChart.c = apPintarRosca('ap-rosca-1', r1.n, _apChart);
+  _apChart2.c = apPintarRosca('ap-rosca-2', r2.n, _apChart2);
+}
+
+var AP_COLS = [
+  { t:'RC',              v:function(o){ return o.r.rc; } },
+  { t:'SEQ',             v:function(o){ return o.r.seq; } },
+  { t:'Oportunidade',    v:function(o){ return o.r.num_oport; } },
+  { t:'Item OP',         v:function(o){ return o.r.item_op; } },
+  { t:'Analista',        v:function(o){ var a = o.r.analista; return a === '#N/A' ? '' : a; } },
+  { t:'Fila do mapa',    v:function(o){ return mdStatusNome(o.fila); } },
+  { t:'Prazo',           v:function(o){ return Number(o.r.prazo_c || 0) || ''; } },
+  { t:'Saúde',           v:function(o){
+      var f = null; SC_SAUDE.forEach(function(x){ if (!f && x.f(o.r)) f = x; });
+      return f ? f.t : ''; } },
+  { t:'Fornecedores',    v:function(o){ return o.fornecedores; } },
+  { t:'Aproveitáveis',   v:function(o){ return o.veredito === 'sem' ? '' : o.vivos; } },
+  { t:'Veredito',        v:function(o){
+      return o.veredito === 'liberar' ? 'Não vale abrir'
+           : o.veredito === 'manter'  ? 'Seguir para PATEC'
+           : 'Sem base de fornecedores'; } },
+  { t:'Por quê',         v:function(o){ return o.porque; } },
+  { t:'Urgência',        v:function(o){ return o.r.urgencia; } },
+  { t:'Segmento',        v:function(o){ return o.r.seguimento; } },
+  { t:'Centro',          v:function(o){ return o.r.centro; } }
+];
+
+function apDesenharDetalhe(){
+  var el = document.getElementById('ap-detalhe');
+  if (!el) return;
+  if (!_apAberto) { el.innerHTML = ''; return; }
+  var c = apCorte(_apAberto);
+  if (!c) { el.innerHTML = ''; return; }
+  var itens = c.itens, mostra = itens.slice(0, AP_MAX);
+  var h = '<div class="cd" id="ap-det-box">'
+    + '<div class="cd-t" style="justify-content:space-between">'
+    +   '<span>' + apEsc(c.t) + ' — ' + apNum(itens.length) + ' item(ns)</span>'
+    +   '<span style="display:flex;gap:8px">'
+    +     '<button class="btn btn-s" onclick="apBaixarCorte()">⬇ Baixar este recorte</button>'
+    +     '<button class="btn btn-s" onclick="apFechar()">✕ Fechar</button>'
+    +   '</span></div>';
+  if (!itens.length) {
+    el.innerHTML = h + '<div style="font-size:12px;color:var(--tx2)">Nenhuma RC neste recorte.</div></div>';
+    return;
+  }
+  h += '<div style="overflow:auto;max-height:460px"><table><thead><tr>'
+    + AP_COLS.map(function(c2){ return '<th>' + apEsc(c2.t) + '</th>'; }).join('')
+    + '</tr></thead><tbody>'
+    + mostra.map(function(o){
+        return '<tr' + (o.veredito === 'liberar' ? ' style="background:var(--vdc)"' : '') + '>'
+          + AP_COLS.map(function(c3, i){
+              var v = c3.v(o);
+              return '<td style="font-size:10.5px' + (i === 0 ? ';font-weight:700;color:var(--az)' : '')
+                + '">' + apEsc(v == null || v === '' ? '—' : v) + '</td>';
+            }).join('') + '</tr>';
+      }).join('')
+    + '</tbody></table></div>'
+    + (itens.length > AP_MAX ? '<div style="font-size:10.5px;color:var(--tx2);margin-top:5px">'
+        + 'mostrando ' + apNum(AP_MAX) + ' de ' + apNum(itens.length)
+        + ' — o Excel leva todas.</div>' : '')
+    + '</div>';
+  el.innerHTML = h;
+}
+
+function apDesenhar(){
+  var a = apAnalisar();
+  _apCache = a;
+  apDesenharFilas();
+  apDesenharVeredito(a);
+  apDesenharMotivos(a);
+  apDesenharSaude(a);
+  apDesenharDetalhe();
+
+  var fonte = document.getElementById('ap-fonte');
+  if (fonte) {
+    var dt = '';
+    try {
+      if (typeof _radarTs !== 'undefined' && _radarTs)
+        dt = 'mapa subido em ' + new Date(_radarTs).toLocaleString('pt-BR');
+    } catch (e) {}
+    fonte.innerHTML = apNum(a.total) + ' item(ns) nas duas filas'
+      + (dt ? ' · ' + apEsc(dt) : '')
+      + ' · Analista Completo com <b>' + apNum(a.linhasAA) + '</b> linha(s)';
+  }
+
+  // o que a tela precisa dizer antes de o André confiar no número
+  var av = document.getElementById('ap-aviso');
+  if (av) {
+    var p = [];
+    if (!(typeof _radarDados !== 'undefined' && _radarDados && _radarDados.length))
+      p.push('<span style="color:var(--vm)">✗ O mapa do dia não está carregado — sem ele não '
+        + 'há itens para analisar. Use ↻ Atualizar.</span>');
+    else if (!a.total)
+      p.push('<span style="color:var(--am)">⚠ O mapa de hoje não tem nenhum item nas filas '
+        + 'de abrir PATEC' + (_apFila ? ' (com este filtro de fila)' : '') + '.</span>');
+    if (!a.temAA)
+      p.push('<span style="color:var(--vm)">✗ O Analista Completo não está carregado, e é '
+        + 'dele que vêm os fornecedores de cada item — sem ele a análise não tem o que '
+        + 'responder. Suba/abra o Analista Completo e volte aqui.</span>');
+    else if (a.sem.length)
+      p.push('<span style="color:var(--am)">⚠ ' + apNum(a.sem.length) + ' item(ns) das filas '
+        + 'não têm nenhuma linha de fornecedor no Analista Completo — eles ficam no card '
+        + '"Sem base de fornecedores", fora do veredito.</span>');
+    if (a.por3)
+      p.push('<span style="color:var(--tx2)">' + apNum(a.por3) + ' item(ns) casaram pela chave '
+        + 'RC + item + oportunidade, sem o item da OP (ele falta em uma das duas bases).</span>');
+    try {
+      if (typeof _aacAjuste !== 'undefined' && _aacAjuste && _aacAjuste.carregado
+          && typeof aacTemAlgumAjuste === 'function' && aacTemAlgumAjuste())
+        p.push('<span style="color:var(--vd)">✎ Os ajustes de status feitos à mão no Analista '
+          + 'Completo valem nesta análise.</span>');
+    } catch (e) {}
+    av.innerHTML = p.length
+      ? '<div style="font-size:11px;line-height:1.8;margin-top:.7rem">' + p.join('<br>') + '</div>'
+      : '';
+  }
+
+  var rod = document.getElementById('ap-rodape');
+  if (rod) {
+    rod.innerHTML = 'A regra é a do <strong>Tirar do Fluxo</strong> sem as condições do parecer: '
+      + 'ficam de fora "Reprovado em PATEC", "PATEC Cancelado" e "verificar aprovação (coluna S)". '
+      + 'Valem <strong>Q18</strong>, <strong>reprovado/cancelado na família</strong>, '
+      + '<strong>acima do limite DPV (' + apNum(AAG_DPV_LIMITE) + ')</strong> e '
+      + '<strong>faturamento mínimo</strong> — as quatro na mesma ordem do Analista Completo. '
+      + 'Fornecedor barrado SÓ pelo parecer continua contando como de pé: sem laudo, ele ainda '
+      + 'pode ser aprovado.';
+  }
+}
+
+// ── Excel ────────────────────────────────────────────────────────
+function apLinhasXls(itens){
+  return [AP_COLS.map(function(c){ return c.t; })].concat(
+    itens.map(function(o){ return AP_COLS.map(function(c){
+      var v = c.v(o); return (v == null) ? '' : v; }); }));
+}
+function apNomeAba(t){
+  return String(t || 'Aba').replace(/[:\\\/?*\[\]]/g, '-').slice(0, 31) || 'Aba';
+}
+function apBaixarCorte(){
+  var c = apCorte(_apAberto);
+  if (!c || !c.itens.length) { alert('Nada para exportar neste recorte.'); return; }
+  var wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(apLinhasXls(c.itens)), apNomeAba(c.t));
+  XLSX.writeFile(wb, 'Analise_Abrir_PATEC_' + apNomeAba(c.t).replace(/\s+/g, '_') + '.xlsx');
+}
+function apExportar(){
+  var a = _apCache || apAnalisar();
+  if (!a.itens.length) { alert('Nada para exportar — o mapa não tem itens nestas filas.'); return; }
+  var wb = XLSX.utils.book_new();
+  var abas = [
+    { t:'Tudo', itens:a.itens },
+    { t:'Nao vale abrir', itens:a.liberar },
+    { t:'Seguir para PATEC', itens:a.manter },
+    { t:'Sem base', itens:a.sem }
+  ];
+  AP_MOTIVOS.forEach(function(m){
+    if ((a.motivos[m.k] || []).length) abas.push({ t:m.t, itens:a.motivos[m.k] });
+  });
+  abas.forEach(function(x){
+    if (!x.itens.length) return;
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(apLinhasXls(x.itens)), apNomeAba(x.t));
+  });
+  XLSX.writeFile(wb, 'Analise_Abrir_PATEC_' + (typeof cpHojeISO === 'function'
+    ? cpHojeISO().replace(/-/g, '') : '') + '.xlsx');
+}
+
+// ── abrir e recarregar ───────────────────────────────────────────
+async function apAbrir(){
+  apDesenhar();
+  var precisa = false;
+  if (!(typeof _radarDados !== 'undefined' && _radarDados && _radarDados.length)) precisa = true;
+  if (!(typeof _aacDados !== 'undefined' && _aacDados && _aacDados.length)) precisa = true;
+  if (!precisa) return;
+  var av = document.getElementById('ap-aviso');
+  if (av) av.innerHTML = '<div style="font-size:11px;color:var(--tx2);margin-top:.7rem">'
+    + '⏳ buscando o mapa e a base de fornecedores...</div>';
+  try { if (typeof _govUrgGarantirDados === 'function') await _govUrgGarantirDados(); } catch (e) {}
+  try { if (typeof _anmGarantirDados === 'function') await _anmGarantirDados(); } catch (e) {}
+  try { if (typeof aacAjusteCarregar === 'function') await aacAjusteCarregar(true); } catch (e) {}
+  apDesenhar();
+}
+async function apRecarregar(){
+  try { if (typeof fbCarregarRadar === 'function') await fbCarregarRadar(); } catch (e) {}
+  try { if (typeof _anmGarantirDados === 'function') await _anmGarantirDados(); } catch (e) {}
+  try { if (typeof aacAjusteCarregar === 'function') await aacAjusteCarregar(true); } catch (e) {}
+  _apAberto = '';
+  apDesenhar();
 }
 
 </script>
