@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '03/12 11:30';
+var GTO_BUILD = '03/12 15:20';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -7468,6 +7468,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--azm);box
         <div id="sc-topo" style="margin-bottom:1rem"></div>
         <div id="sc-cu" style="margin-bottom:1rem"></div>
         <div id="sc-saude" style="margin-bottom:1rem"></div>
+        <div id="sc-meses" style="margin-bottom:1rem"></div>
         <div id="sc-cards" style="margin-bottom:1rem"></div>
         <div id="sc-detalhe"></div>
         <div id="sc-rodape" style="font-size:10.5px;color:var(--tx2);line-height:1.7;margin-top:.9rem"></div>
@@ -38178,6 +38179,21 @@ async function radarOnFile(file){
       pid:           (()=>{
         const k = Object.keys(r).find(k => String(k||'').replace(/\s+/g,' ').trim().toUpperCase() === 'PID');
         const v = k ? String(r[k]||'').trim() : '';
+        return (v === '#N/A' || v === 'nan' || v === '0') ? '' : v;
+      })(),
+      // Coluna P — data de encerramento da oportunidade. André, 03/12:
+      // é dela que sai a tabela de meses da Saúde da Carteira. Procuro
+      // pelo nome; se o arquivo não tiver um nome reconhecível, caio na
+      // posição (P = 16ª coluna), que é onde ela está na planilha dele.
+      encerra:       (()=>{
+        const k = Object.keys(r).find(k => {
+          const n = cpNormCab(k);
+          return n.indexOf('ENCERRAMENTO') !== -1
+              || (n.indexOf('DATA') !== -1 && n.indexOf('ENCERRA') !== -1);
+        });
+        let v = k ? r[k] : (_radarCols[15] ? r[_radarCols[15]] : '');
+        if (v instanceof Date) return v.toISOString().slice(0, 10);
+        v = String(v == null ? '' : v).trim();
         return (v === '#N/A' || v === 'nan' || v === '0') ? '' : v;
       })(),
     }));
@@ -85419,6 +85435,155 @@ var SC_SAUDE = [
     f:function(r){ return scPrazo(r) <= 59; } }
 ];
 
+// ── OS MESES DE ENCERRAMENTO (03/12) ─────────────────────────────
+// André: "na saúde da carteira quero criar uma tabela de quantos %
+// representa no filtro, ou seja, vamos precisar ver quais meses que
+// tem na coluna P (data de encerramento) e dividir pelo total do
+// filtro."
+//
+// A coluna vem em quatro formatos diferentes dependendo de como o
+// arquivo foi salvo: data do Excel (objeto), número de série do Excel,
+// dd/mm/aaaa e aaaa-mm-dd. Os quatro passam pela mesma régua — chutar
+// o formato errado jogaria o item em outro mês sem ninguém perceber.
+var SC_MESES = ['janeiro','fevereiro','março','abril','maio','junho','julho',
+                'agosto','setembro','outubro','novembro','dezembro'];
+
+function scMesDe(r){
+  var v = r && r.encerra;
+  if (v == null || v === '') return '';
+  if (v instanceof Date && !isNaN(v)) {
+    return v.getFullYear() + '-' + String(v.getMonth() + 1).padStart(2, '0');
+  }
+  var t = String(v).trim();
+  if (!t) return '';
+  // número de série do Excel (dias desde 30/12/1899)
+  if (/^\d{1,6}(\.\d+)?$/.test(t)) {
+    var n = parseFloat(t);
+    if (n > 20000 && n < 80000) {
+      var d = new Date(Date.UTC(1899, 11, 30) + Math.round(n) * 86400000);
+      return d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0');
+    }
+    return '';
+  }
+  var m = t.match(/^(\d{4})-(\d{2})/);            // 2026-09-15
+  if (m) return m[1] + '-' + m[2];
+  m = t.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})/);   // 15/09/2026
+  if (m) {
+    var ano = m[3].length === 2 ? ('20' + m[3]) : m[3];
+    return ano + '-' + String(m[2]).padStart(2, '0');
+  }
+  var dt = new Date(t);
+  if (!isNaN(dt)) return dt.getFullYear() + '-' + String(dt.getMonth() + 1).padStart(2, '0');
+  return '';
+}
+
+function scMesNome(k, comAno){
+  if (k === 'sem') return 'sem data de encerramento';
+  var p = String(k).split('-');
+  var nome = SC_MESES[(+p[1] || 1) - 1] || k;
+  return comAno ? (nome + ' de ' + p[0]) : nome;
+}
+
+// o % com vírgula e sem zero à toa — 30%, 45,98%
+function scPct(n, total){
+  if (!total) return '0%';
+  var v = Math.round(n / total * 10000) / 100;
+  var t = v.toFixed(2).replace(/\.?0+$/, '');
+  return t.replace('.', ',') + '%';
+}
+
+// A tabela: um mês por linha, do mais antigo para o mais novo, e o que
+// não tem data no fim. A conta é sempre sobre o TOTAL DO FILTRO — é o
+// que ele pediu — então as linhas somam 100%.
+function scMesesTabela(rows){
+  var c = {}, semData = 0;
+  (rows || []).forEach(function(r){
+    var k = scMesDe(r);
+    if (!k) { semData++; return; }
+    c[k] = (c[k] || 0) + 1;
+  });
+  var anos = {};
+  Object.keys(c).forEach(function(k){ anos[k.split('-')[0]] = 1; });
+  var comAno = Object.keys(anos).length > 1;
+  var lista = Object.keys(c).sort().map(function(k){
+    return { k:k, nome:scMesNome(k, comAno), n:c[k] }; });
+  return { lista:lista, semData:semData, total:(rows || []).length,
+           comAno:comAno, temColuna:(rows || []).some(function(r){
+             return r && r.encerra !== undefined && r.encerra !== ''; }) };
+}
+
+function scDesenharMeses(rows){
+  var el = document.getElementById('sc-meses');
+  if (!el) return;
+  var m = scMesesTabela(rows);
+  var h = '<div class="cd">'
+    + '<div class="cd-t" style="justify-content:space-between">'
+    +   '<span>📅 Encerramento por mês — peso no filtro</span>'
+    +   (m.lista.length ? '<button class="btn btn-s" onclick="scBaixarMeses()">⬇ Baixar</button>'
+                        : '')
+    + '</div>'
+    + '<div style="font-size:10.5px;color:var(--tx2);margin-bottom:.8rem">'
+    +   'Coluna <strong>Data de encerramento</strong> do mapa (col. P). O % é sobre os '
+    +   '<strong>' + scNum(m.total) + '</strong> itens do filtro — as linhas somam 100%. '
+    +   'O <strong>+</strong> abre as RCs do mês.</div>';
+  if (!m.total) {
+    el.innerHTML = h + '<div style="font-size:12px;color:var(--tx2)">Nenhum item no filtro.</div></div>';
+    return;
+  }
+  if (!m.lista.length && !m.semData) {
+    el.innerHTML = h + '<div style="font-size:12px;color:var(--am)">Nenhum item tem data de '
+      + 'encerramento legível.</div></div>';
+    return;
+  }
+  if (!m.lista.length) {
+    el.innerHTML = h + '<div style="font-size:12px;color:var(--am)">⚠ Os ' + scNum(m.semData)
+      + ' itens do filtro estão sem data de encerramento. Se o mapa foi subido antes de '
+      + '03/12, suba-o de novo: a coluna P só passou a ser lida a partir dessa data.</div></div>';
+    return;
+  }
+  var max = m.lista.reduce(function(t, x){ return Math.max(t, x.n); }, 0);
+  h += '<div style="overflow:auto;max-height:420px"><table><thead><tr>'
+    + '<th>Mês de encerramento</th><th style="text-align:right">Itens</th>'
+    + '<th style="text-align:right">% do filtro</th><th style="width:180px"></th>'
+    + '<th style="width:34px"></th></tr></thead><tbody>';
+  var linha = function(k, nome, n, cor){
+    return '<tr' + (_scAberto === 'enc:' + k ? ' style="background:var(--azc)"' : '') + '>'
+      + '<td style="font-weight:600">' + scEsc(nome) + '</td>'
+      + '<td style="text-align:right;font-weight:700">' + scNum(n) + '</td>'
+      + '<td style="text-align:right;font-weight:800;color:' + cor + '">'
+      +   scPct(n, m.total) + '</td>'
+      + '<td><div style="height:8px;background:var(--brd);border-radius:5px;overflow:hidden">'
+      +   '<div style="height:100%;width:' + (max ? Math.round(n / max * 100) : 0)
+      +   '%;background:' + cor + '"></div></div></td>'
+      + '<td style="text-align:center"><button onclick="scVer(\'enc:' + k + '\')"'
+      +   ' title="Ver as RCs deste mês" style="width:22px;height:22px;border-radius:6px;'
+      +   'border:1px solid var(--brd);background:#fff;color:var(--azm);font-size:14px;'
+      +   'font-weight:800;cursor:pointer;line-height:1;padding:0">'
+      +   (_scAberto === 'enc:' + k ? '×' : '+') + '</button></td></tr>';
+  };
+  m.lista.forEach(function(x){ h += linha(x.k, x.nome, x.n, 'var(--az)'); });
+  if (m.semData) h += linha('sem', 'sem data de encerramento', m.semData, 'var(--tx2)');
+  h += '<tr style="background:var(--cin)"><td style="font-weight:800">Total do filtro</td>'
+    + '<td style="text-align:right;font-weight:800">' + scNum(m.total) + '</td>'
+    + '<td style="text-align:right;font-weight:800">100%</td><td></td><td></td></tr>';
+  h += '</tbody></table></div></div>';
+  el.innerHTML = h;
+}
+
+function scBaixarMeses(){
+  var m = scMesesTabela(scRows());
+  if (!m.lista.length && !m.semData) { alert('Nada para exportar.'); return; }
+  var aoa = [['Mês de encerramento','Itens','% do filtro']];
+  m.lista.forEach(function(x){ aoa.push([x.nome, x.n, scPct(x.n, m.total)]); });
+  if (m.semData) aoa.push(['sem data de encerramento', m.semData, scPct(m.semData, m.total)]);
+  aoa.push(['Total do filtro', m.total, '100%']);
+  var wb = XLSX.utils.book_new();
+  var ws = XLSX.utils.aoa_to_sheet(aoa);
+  ws['!cols'] = [{wch:30},{wch:10},{wch:14}];
+  XLSX.utils.book_append_sheet(wb, ws, 'Encerramento por mes');
+  XLSX.writeFile(wb, 'Saude_Carteira_Encerramento_por_mes.xlsx');
+}
+
 function scCorte(k){
   for (var i = 0; i < SC_CARDS.length; i++) if (SC_CARDS[i].k === k) return SC_CARDS[i];
   for (var j = 0; j < SC_SAUDE.length; j++) if (SC_SAUDE[j].k === k) return SC_SAUDE[j];
@@ -85429,6 +85594,14 @@ function scCorte(k){
     var cl = cuClasse(String(k).slice(3));
     return { k:k, t:cl.ico + ' ' + cl.t, ico:cl.ico, cor:cl.cor,
              f:function(r){ return cuNoUniverso(r) && cuClassificar(r) === cl.k; } };
+  }
+  // um mês de encerramento (ou o "sem data")
+  if (String(k).indexOf('enc:') === 0) {
+    var mk = String(k).slice(4);
+    var nome = mk === 'sem' ? 'Sem data de encerramento'
+             : ('Encerramento em ' + scMesNome(mk, true));
+    return { k:k, t:nome, ico:'📅', cor:'var(--az)',
+             f:function(r){ return (scMesDe(r) || 'sem') === mk; } };
   }
   // os cards dos status mais pesados do recorte — o nome vai na chave,
   // para o "+" deles abrir a lista como qualquer outro card
@@ -85465,6 +85638,9 @@ var SC_DET_COLS = [
   { t:'Urgência',       v:function(r){ return r.urgencia; } },
   { t:'SLA',            v:function(r){ return Number(r.sla || 0) || ''; } },
   { t:'Prazo',          v:function(r){ return scPrazo(r) || ''; } },
+  { t:'Encerramento',   v:function(r){
+      var k = scMesDe(r);
+      return k ? scMesNome(k, true) : ''; } },
   { t:'Centro',         v:function(r){ return r.centro; } },
   { t:'Status (GOV)',   v:function(r){ return r.status; } }
 ];
@@ -85710,6 +85886,7 @@ function scDesenhar(){
 
   scDesenharCU(rows);
   scDesenharRosca(rows);
+  scDesenharMeses(rows);
 
   // os cards do Radar Estratégico, recortados
   var bloco = function(titulo, sub, g){
