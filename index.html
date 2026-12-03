@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '03/12 23:20';
+var GTO_BUILD = '04/12 00:40';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -55765,6 +55765,46 @@ var AAG_GUARDADAS = AAG_ARQUIVOS.filter(function(a){ return a.guarda; }).map(fun
 // em blocos, com um documento de índice dizendo quantos são.
 var AAG_BLOCO = 700;
 
+// ── POR QUE ISTO VAI EM JSON (03/12) ────────────────────────────
+// O Firestore NÃO aceita array dentro de array. As linhas da planilha
+// são exatamente isso — [[col,col,...],[...]] — então toda gravação
+// destas bases vinha sendo RECUSADA pelo banco. Como a chamada não era
+// esperada e o erro só ia para o console, na máquina de quem subia
+// tudo funcionava (está na memória) e nas outras não havia nada.
+// Diagnóstico do André, 03/12: "backlog — não está no Firebase · aqui
+// na memória: 18.168".
+//
+// A saída é a mesma que o Rejeite Supervisor já usava: o bloco vira
+// uma STRING JSON. E os blocos passam a ser fechados por TAMANHO, não
+// por número de linhas — um documento do Firestore cabe 1 MB, e 700
+// linhas de 44 colunas podiam passar disso.
+var AAG_BLOCO_BYTES = 400000;
+
+function aagBlocosJson(linhas){
+  var out = [], atual = [], tam = 2;
+  (linhas || []).forEach(function(l){
+    var t = JSON.stringify(l);
+    if (atual.length && tam + t.length + 1 > AAG_BLOCO_BYTES) {
+      out.push(JSON.stringify(atual)); atual = []; tam = 2;
+    }
+    atual.push(l); tam += t.length + 1;
+  });
+  if (atual.length) out.push(JSON.stringify(atual));
+  return out;
+}
+
+// lê um documento guardado nos dois formatos: o novo (JSON) e o antigo
+function aagLinhasDoDoc(d){
+  if (!d) return null;
+  if (typeof d.json === 'string') { try { return JSON.parse(d.json); } catch (e) { return null; } }
+  if (typeof d.dadosJson === 'string') {
+    try { return JSON.parse(d.dadosJson); } catch (e) { return null; }
+  }
+  if (Array.isArray(d.dados)) return d.dados;
+  if (Array.isArray(d.linhas)) return d.linhas;
+  return null;
+}
+
 // Devolve { ok, erro, blocos } — quem chama PRECISA esperar e dizer se
 // deu certo. Antes isto era disparado sem await: numa máquina a base
 // aparecia (está na memória) e na outra não (não terminou de gravar, ou
@@ -55778,27 +55818,28 @@ async function aagGuardar(chave){
     if (!db) { r.erro = 'sem conexão com o Firebase'; return r; }
     var linhas = d.linhas || [];
     r.linhas = linhas.length;
-    var meta = { nome:d.nome, cab:d.cab, linhas:linhas.length,
+    var meta = { v:2, nome:d.nome || '', cab:d.cab || [], linhas:linhas.length,
                  atualizadoEm:new Date().toISOString(), atualizadoPor:cpQuem() };
-    if (linhas.length <= AAG_BLOCO) {
-      meta.dados = linhas; meta.blocos = 0;
+    var blocos = aagBlocosJson(linhas);
+    if (blocos.length <= 1) {
+      meta.dadosJson = blocos[0] || '[]';
+      meta.blocos = 0;
       await db.collection('config').doc('aag_' + chave).set(meta);
       r.ok = true; return r;
     }
-    var n = Math.ceil(linhas.length / AAG_BLOCO);
-    meta.blocos = n; r.blocos = n;
-    // em grupos: 26 escritas uma atrás da outra levam quase um minuto,
-    // e é nesse minuto que o upload era interrompido
+    meta.blocos = blocos.length; r.blocos = blocos.length;
+    // em grupos: dezenas de escritas uma atrás da outra levam quase um
+    // minuto, e é nesse minuto que o upload era interrompido
     var st0 = document.getElementById('aag-status');
-    for (var i = 0; i < n; i += 5) {
+    for (var i = 0; i < blocos.length; i += 5) {
       var lote = [];
-      for (var j = i; j < Math.min(i + 5, n); j++) {
+      for (var j = i; j < Math.min(i + 5, blocos.length); j++) {
         lote.push(db.collection('aag_blocos').doc(chave + '_' + j)
-          .set({ i:j, linhas: linhas.slice(j * AAG_BLOCO, (j + 1) * AAG_BLOCO) }));
+          .set({ i:j, json: blocos[j] }));
       }
       await Promise.all(lote);
       if (st0) st0.innerHTML = '⏳ guardando o ' + cpEsc(chave) + ' no Firebase — '
-        + cpNum(Math.min(i + 5, n)) + ' de ' + cpNum(n) + ' blocos...';
+        + cpNum(Math.min(i + 5, blocos.length)) + ' de ' + cpNum(blocos.length) + ' blocos...';
     }
     // o índice vai por ÚLTIMO: assim ele nunca aponta para blocos que
     // não existem
@@ -55837,8 +55878,8 @@ async function aagConferirFirebase(){
         continue;
       }
       var d = doc.data() || {};
-      var diretas = Array.isArray(d.dados) ? d.dados.length
-                   : (Array.isArray(d.linhas) ? d.linhas.length : 0);
+      var _dir = aagLinhasDoDoc(d);
+      var diretas = (_dir && _dir.length) || 0;
       if (diretas) {
         linhas.push({ k:k, cor:'var(--vd)',
           txt:cpNum(diretas) + ' linha(s) · ' + (d.atualizadoEm
@@ -55853,7 +55894,11 @@ async function aagConferirFirebase(){
           lote.push(db.collection('aag_blocos').doc(k + '_' + c).get());
         var res = await Promise.all(lote);
         res.forEach(function(x){
-          if (x && x.exists) { achei++; lidas += ((x.data() || {}).linhas || []).length; }
+          if (x && x.exists) {
+            achei++;
+            var pp = aagLinhasDoDoc(x.data() || {});
+            lidas += (pp && pp.length) || 0;
+          }
         });
       }
       var ok = nb > 0 && achei === nb;
@@ -55920,17 +55965,20 @@ async function aagCarregarGuardadas(){
       var doc = await db.collection('config').doc('aag_' + k).get();
       if (!doc || !doc.exists) continue;
       var d = doc.data() || {};
-      var linhas = d.dados || d.linhas;
-      // formato antigo: as linhas vinham direto no campo "linhas"
+      var linhas = aagLinhasDoDoc(d);
       if (Array.isArray(linhas) && linhas.length) {
-        _aagArq[k] = { nome:d.nome || '(guardado)', cab:d.cab || [], linhas:linhas, guardado:true };
+        _aagArq[k] = { nome:d.nome || '(guardado)', cab:d.cab || [], linhas:linhas,
+                       guardado:true, quando:d.atualizadoEm };
         continue;
       }
       if (!d.blocos) continue;
       var todas = [];
       for (var b = 0; b < d.blocos; b++) {
         var db2 = await db.collection('aag_blocos').doc(k + '_' + b).get();
-        if (db2 && db2.exists) todas = todas.concat((db2.data() || {}).linhas || []);
+        if (db2 && db2.exists) {
+          var p = aagLinhasDoDoc(db2.data() || {});
+          if (p && p.length) todas = todas.concat(p);
+        }
       }
       if (!todas.length) continue;
       _aagArq[k] = { nome:d.nome || '(guardado)', cab:d.cab || [], linhas:todas,
@@ -85980,10 +86028,13 @@ async function scGuardarEncerramento(d){
     pares.forEach(function(x){ _scEnc.pares[x[0]] = x[1]; });
     var db = getDB();
     if (!db) { out.erro = 'sem Firebase: vale só nesta sessão'; return out; }
+    // em JSON, pelo mesmo motivo do backlog: o Firestore não aceita
+    // array dentro de array
     var n = Math.ceil(pares.length / SC_ENC_BLOCO);
     for (var i = 0; i < n; i++) {
       await db.collection('enc_blocos').doc(SC_ENC_DOC + '_' + i)
-        .set({ i:i, pares: pares.slice(i * SC_ENC_BLOCO, (i + 1) * SC_ENC_BLOCO) });
+        .set({ i:i, json: JSON.stringify(pares.slice(i * SC_ENC_BLOCO,
+                                                     (i + 1) * SC_ENC_BLOCO)) });
     }
     await db.collection('config').doc(SC_ENC_DOC).set({
       blocos:n, n:pares.length, coluna:out.coluna, arquivo:d.nome || '',
@@ -86013,7 +86064,12 @@ async function scCarregarEncerramento(forcar){
     var pares = {};
     for (var i = 0; i < (+m.blocos || 0); i++) {
       var b = await db.collection('enc_blocos').doc(SC_ENC_DOC + '_' + i).get();
-      if (b && b.exists) (b.data().pares || []).forEach(function(x){ pares[x[0]] = x[1]; });
+      if (!b || !b.exists) continue;
+      var bd = b.data() || {};
+      var lista = [];
+      if (typeof bd.json === 'string') { try { lista = JSON.parse(bd.json) || []; } catch (e) {} }
+      else if (Array.isArray(bd.pares)) lista = bd.pares;
+      lista.forEach(function(x){ pares[x[0]] = x[1]; });
     }
     _scEnc = { pares:pares, n:Object.keys(pares).length, arquivo:m.arquivo || '',
                quando:m.atualizadoEm || '', coluna:m.coluna || '', carregado:true,
@@ -86861,7 +86917,38 @@ function apFonteFornecedores(){
                cab:_bkDados.headers || [], linhas:_bkDados.rows,
                nome:_bkDados.arquivo || '', quando:_bkDados.dt || '' };
   } catch (e) {}
+  // 3ª fonte: o ANALISTA COMPLETO (aa_completo). André, 04/12: "o
+  // analista automático já tem tudo salvo no Firebase, porque o dado é
+  // o mesmo para vários PCs". É verdade — essa base é gravada como
+  // lista de OBJETOS, formato que o Firestore aceita, e por isso ela
+  // sempre funcionou entre máquinas. As linhas dela são as mesmas do
+  // backlog, já com Q18 e status da família resolvidos.
+  try {
+    if (_aacDados && _aacDados.length)
+      return { tipo:'aac', rotulo:'Analista Completo', objetos:_aacDados,
+               cab:[], linhas:_aacDados, nome:'aa_completo', quando:'' };
+  } catch (e) {}
   return null;
+}
+
+// o Analista Completo vem como objetos com nome de coluna, não como
+// linhas: a leitura dele é por _g, e não por índice
+function apLinhasDoAac(rows){
+  var porItem = {}, n = 0;
+  (rows || []).forEach(function(l){
+    var gv = function(c){ var v = _g(l, c); return v === '—' ? '' : v; };
+    var o = { rc:apN(gv('rc')), seq:apN(gv('seq')), op:apN(gv('op')), iop:apN(gv('itemop')),
+      idSap: gv('id_sap'), cnpj: gv('cnpj'), forn: gv('fornecedor'), pos: gv('posicao'),
+      fatMin: aagNum(gv('fat_min')), vlrPedido: aagNum(gv('vlr_pedido')),
+      q18Linha: gv('q18') || '', segLinha: gv('segmento_familia'),
+      stLinha: (function(){
+        try { return aacStatusEfetivo(l).letras || null; } catch (e) { return null; }
+      })() };
+    var ch = [o.rc, o.seq, o.op, o.iop].join('|');
+    (porItem[ch] = porItem[ch] || []).push(o);
+    n++;
+  });
+  return { porItem:porItem, n:n };
 }
 
 // os fornecedores de cada item
@@ -86875,6 +86962,13 @@ function apIndiceBacklog(){
     return out;
   }
   out.fonte = f.tipo; out.rotulo = f.rotulo;
+  out.nome = f.nome; out.quando = f.quando;
+  if (f.tipo === 'aac') {
+    var ra = apLinhasDoAac(f.objetos);
+    out.porItem = ra.porItem; out.linhas = ra.n; out.ok = true;
+    out.temQ18 = true; out.temStatus = true;
+    return out;
+  }
   var c = {
     rc:  aagCol(f.cab, ['RC']),  seq: aagCol(f.cab, ['SEQ']),
     op:  aagCol(f.cab, ['NUMERO_OPORTUNIDADE','OPORTUNIDADE']),
@@ -87474,6 +87568,7 @@ function apDesenhar(){
         + '<br>· <strong>Q18</strong>: ' + apEsc(_apBusca.q18)
         + '<br>· <strong>base montada do Upload Backlog</strong>: '
         + apEsc(_apBusca.montada)
+        + '<br>· <strong>Analista Completo</strong>: ' + apEsc(_apBusca.aac || '—')
         + (_apBusca.erro ? '<br>· erro: ' + apEsc(_apBusca.erro) : '') + '</span>');
     if (!a.doMapa && a.bk.ok && !a.q18.ok && !a.bk.temQ18)
       p.push('<span style="color:var(--vm)">✗ A Q18 não está carregada no Montar base — a '
@@ -87599,7 +87694,7 @@ async function apCarregarFamilias(){
   }
 }
 
-var _apBusca = { feita:false, backlog:'', q18:'', montada:'', erro:'' };
+var _apBusca = { feita:false, backlog:'', q18:'', montada:'', aac:'', erro:'' };
 
 // Busca uma base guardada do Montar base DIZENDO o que achou em cada
 // etapa. O carregamento geral engole o erro e segue em frente — e aí a
@@ -87625,7 +87720,7 @@ async function apBuscarGuardada(chave){
       return r;
     }
     var d = doc.data() || {};
-    var diretas = Array.isArray(d.dados) ? d.dados : (Array.isArray(d.linhas) ? d.linhas : null);
+    var diretas = aagLinhasDoDoc(d);
     if (diretas && diretas.length) {
       _aagArq[chave] = { nome:d.nome || '(guardado)', cab:d.cab || [], linhas:diretas,
                          guardado:true, quando:d.atualizadoEm };
@@ -87642,8 +87737,10 @@ async function apBuscarGuardada(chave){
     var todas = [], faltaram = 0;
     for (var b = 0; b < nb; b++) {
       var doc2 = await db.collection('aag_blocos').doc(chave + '_' + b).get();
-      if (doc2 && doc2.exists) todas = todas.concat((doc2.data() || {}).linhas || []);
-      else faltaram++;
+      if (doc2 && doc2.exists) {
+        var pp = aagLinhasDoDoc(doc2.data() || {});
+        if (pp && pp.length) todas = todas.concat(pp);
+      } else faltaram++;
     }
     if (!todas.length) {
       r.erro = 'os ' + nb + ' blocos não estão lá';
@@ -87667,7 +87764,7 @@ async function apBuscarGuardada(chave){
 async function apGarantir(){
   // o backlog e a Q18 ficam guardados no Firebase pelo Montar base —
   // busco uma a uma, para poder dizer o que houve com cada uma
-  _apBusca = { feita:true, backlog:'', q18:'', montada:'', erro:'' };
+  _apBusca = { feita:true, backlog:'', q18:'', montada:'', aac:'', erro:'' };
   var rb = await apBuscarGuardada('backlog');
   var rq = await apBuscarGuardada('q18');
   _apBusca.backlog = rb.conta || (rb.ok ? 'ok' : 'não achei');
@@ -87683,6 +87780,16 @@ async function apGarantir(){
     _apBusca.montada = (_bkDados && (_bkDados.rows || []).length)
       ? (cpNum(_bkDados.rows.length) + ' linha(s)') : 'não achei no Firebase';
   } catch (e) { _apBusca.montada = 'não achei'; }
+  // e, por último, o Analista Completo — o que sempre esteve no
+  // Firebase e funciona em qualquer máquina
+  try {
+    if (!apFonteFornecedores() && typeof _anmGarantirDados === 'function')
+      await _anmGarantirDados();
+  } catch (e) {}
+  try {
+    _apBusca.aac = (_aacDados && _aacDados.length)
+      ? (cpNum(_aacDados.length) + ' linha(s)') : 'não achei no Firebase';
+  } catch (e) { _apBusca.aac = 'não achei'; }
   try { if (typeof _govUrgGarantirDados === 'function') await _govUrgGarantirDados(); } catch (e) {}
   try { if (typeof aacAjusteCarregar === 'function') await aacAjusteCarregar(true); } catch (e) {}
   await apCarregarFamilias();
