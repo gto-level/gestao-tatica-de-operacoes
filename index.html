@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '03/12 21:10';
+var GTO_BUILD = '03/12 22:00';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -55763,26 +55763,39 @@ var AAG_GUARDADAS = AAG_ARQUIVOS.filter(function(a){ return a.guarda; }).map(fun
 // em blocos, com um documento de índice dizendo quantos são.
 var AAG_BLOCO = 700;
 
+// Devolve { ok, erro, blocos } — quem chama PRECISA esperar e dizer se
+// deu certo. Antes isto era disparado sem await: numa máquina a base
+// aparecia (está na memória) e na outra não (não terminou de gravar, ou
+// nem gravou), sem nenhum aviso.
 async function aagGuardar(chave){
+  var r = { ok:false, erro:'', blocos:0, linhas:0 };
   try {
-    var d = _aagArq[chave]; if (!d) return;
-    var db = getDB(); if (!db) return;
+    var d = _aagArq[chave];
+    if (!d) { r.erro = 'nada carregado'; return r; }
+    var db = getDB();
+    if (!db) { r.erro = 'sem conexão com o Firebase'; return r; }
     var linhas = d.linhas || [];
+    r.linhas = linhas.length;
     var meta = { nome:d.nome, cab:d.cab, linhas:linhas.length,
                  atualizadoEm:new Date().toISOString(), atualizadoPor:cpQuem() };
     if (linhas.length <= AAG_BLOCO) {
       meta.dados = linhas; meta.blocos = 0;
       await db.collection('config').doc('aag_' + chave).set(meta);
-      return;
+      r.ok = true; return r;
     }
     var n = Math.ceil(linhas.length / AAG_BLOCO);
-    meta.blocos = n;
+    meta.blocos = n; r.blocos = n;
     for (var i = 0; i < n; i++) {
       await db.collection('aag_blocos').doc(chave + '_' + i)
         .set({ i:i, linhas: linhas.slice(i * AAG_BLOCO, (i + 1) * AAG_BLOCO) });
     }
     await db.collection('config').doc('aag_' + chave).set(meta);
-  } catch (e) { console.warn('aagGuardar:', e); }
+    r.ok = true;
+  } catch (e) {
+    r.erro = String((e && (e.message || e.code)) || e);
+    console.warn('aagGuardar:', e);
+  }
+  return r;
 }
 
 var _aagCarregando = false;
@@ -56623,10 +56636,14 @@ async function aagUpload(chave, file){
           novo.trocouTudo = antes.linhas.length;
           _aagArq[chave] = novo;
           aagPintarUploads(); aagRenderPassos();
-          if (AAG_GUARDADAS.indexOf(chave) !== -1) aagGuardar(chave);
+          var _gr2 = null;
+          if (AAG_GUARDADAS.indexOf(chave) !== -1) _gr2 = await aagGuardar(chave);
           if (st) st.innerHTML = '<span style="color:var(--am)">✓ ' + cpEsc(file.name)
             + ' — lista substituída: ' + cpNum(novo.linhas.length) + ' linha(s). '
-            + cpNum(faltando) + ' que estavam guardadas saíram.</span>';
+            + cpNum(faltando) + ' que estavam guardadas saíram.</span>'
+            + (_gr2 && !_gr2.ok
+                ? ' <span style="color:var(--vm)">✗ NÃO consegui guardar no Firebase ('
+                  + cpEsc(_gr2.erro) + ')</span>' : '');
           aagRender();
           return;
         }
@@ -56676,10 +56693,23 @@ async function aagUpload(chave, file){
     if (chave === 'level') {
       try { _enc = await scGuardarEncerramento(novo); } catch (e) { console.warn('level/enc:', e); }
     }
-    if (AAG_GUARDADAS.indexOf(chave) !== -1) aagGuardar(chave);
+    // esperar a gravação: sem isto a base ficava só nesta máquina
+    var _gr = null;
+    if (AAG_GUARDADAS.indexOf(chave) !== -1) {
+      if (st) st.innerHTML = '⏳ guardando no Firebase para as outras máquinas...';
+      _gr = await aagGuardar(chave);
+    }
     if (st) st.innerHTML = '<span style="color:var(--vd)">✓ ' + cpEsc(file.name) + ' — '
       + cpNum(_aagArq[chave].linhas.length) + ' linhas na aba <strong>'
       + cpEsc(melhor.aba) + '</strong>'
+      + (_gr
+          ? (_gr.ok
+              ? ' <span style="color:var(--vd)">· guardado no Firebase'
+                + (_gr.blocos ? ' em ' + cpNum(_gr.blocos) + ' blocos' : '')
+                + ' — as outras máquinas já leem</span>'
+              : ' <span style="color:var(--vm)">· ✗ NÃO consegui guardar no Firebase ('
+                + cpEsc(_gr.erro) + '): vale só nesta máquina</span>')
+          : '')
       + (_enc
           ? (_enc.n
               ? ' <span style="color:var(--vd)">· ' + cpNum(_enc.n) + ' data(s) de '
@@ -86951,6 +86981,12 @@ function apAnalisar(){
   });
   out.linhasMapa = base.length;
   out.total = ordem.length;
+  // Mapa gravado antes de 03/12 19:00 não tem as colunas de fornecedor:
+  // o campo nem existe na linha (é undefined, não vazio). Sem esta
+  // conferência a tela diria "sem base de fornecedores" e ele ficaria
+  // procurando defeito na outra ponta.
+  out.mapaVelho = base.length > 0 && base.every(function(r){
+    return r.id_sap === undefined && r.vlr_pedido === undefined; });
   ordem.forEach(function(ch){
     var linhas = grupos[ch];
     var r = linhas[0];
@@ -87306,6 +87342,12 @@ function apDesenhar(){
     else if (!a.total)
       p.push('<span style="color:var(--am)">⚠ O mapa de hoje não tem nenhum item nas filas '
         + 'de abrir PATEC' + (_apFila ? ' (com este filtro de fila)' : '') + '.</span>');
+    if (a.mapaVelho)
+      p.push('<span style="color:var(--vm)">✗ O mapa que está salvo foi subido <strong>antes '
+        + 'de 03/12 21:00</strong> e não tem as colunas de fornecedor (ID SAP, Q18, valor do '
+        + 'pedido, faturamento mínimo) — elas passaram a ser lidas nessa versão. '
+        + '<strong>Suba o mapa de novo</strong>: ele fica no Firebase, então basta fazer isso '
+        + 'em uma máquina e a análise funciona em todas.</span>');
     if (a.doMapa)
       p.push('<span style="color:var(--tx2)">Os fornecedores de <strong>' + apNum(a.doMapa)
         + '</strong> item(ns) vieram do <strong>próprio mapa</strong> — ele é por linha de '
@@ -87318,6 +87360,12 @@ function apDesenhar(){
       p.push('<span style="color:var(--am)">⚠ ' + apNum(a.sem.length) + ' item(ns) das filas '
         + 'não têm fornecedor nem no mapa nem na base montada — eles ficam no card '
         + '"Sem base de fornecedores", fora do veredito.</span>');
+    if (a.sem.length && _apBusca.feita)
+      p.push('<span style="color:var(--tx2)">O que eu achei no Firebase desta máquina: '
+        + 'Backlog do Montar base <strong>' + apEsc(_apBusca.backlog) + '</strong> · Q18 '
+        + '<strong>' + apEsc(_apBusca.q18) + '</strong> · base montada do Upload Backlog '
+        + '<strong>' + apEsc(_apBusca.montada) + '</strong>'
+        + (_apBusca.erro ? ' · erro: ' + apEsc(_apBusca.erro) : '') + '.</span>');
     if (!a.doMapa && a.bk.ok && !a.q18.ok && !a.bk.temQ18)
       p.push('<span style="color:var(--vm)">✗ A Q18 não está carregada no Montar base — a '
         + 'condição "fornecedor impedido" não está valendo, e ela costuma ser a que mais '
@@ -87442,12 +87490,19 @@ async function apCarregarFamilias(){
   }
 }
 
+var _apBusca = { feita:false, backlog:'', q18:'', montada:'', erro:'' };
+
 async function apGarantir(){
   // o backlog e a Q18 ficam guardados no Firebase pelo Montar base
+  _apBusca = { feita:true, backlog:'', q18:'', montada:'', erro:'' };
   try {
     if ((!apArq('backlog') || !apArq('q18')) && typeof aagCarregarGuardadas === 'function')
       await aagCarregarGuardadas();
-  } catch (e) {}
+  } catch (e) { _apBusca.erro = String((e && e.message) || e); }
+  _apBusca.backlog = apArq('backlog')
+    ? (apArq('backlog').linhas || []).length + ' linha(s)' : 'não achei no Firebase';
+  _apBusca.q18 = apArq('q18')
+    ? (apArq('q18').linhas || []).length + ' linha(s)' : 'não achei no Firebase';
   // a base montada do Upload Backlog é a segunda fonte: ela também vem
   // do Firebase e é o que segura a tela quando o Montar base não foi
   // aberto nesta sessão
@@ -87455,6 +87510,10 @@ async function apGarantir(){
     if (!apFonteFornecedores() && typeof bkCarregarFirebase === 'function')
       await bkCarregarFirebase();
   } catch (e) {}
+  try {
+    _apBusca.montada = (_bkDados && (_bkDados.rows || []).length)
+      ? (_bkDados.rows.length + ' linha(s)') : 'não achei no Firebase';
+  } catch (e) { _apBusca.montada = 'não achei'; }
   try { if (typeof _govUrgGarantirDados === 'function') await _govUrgGarantirDados(); } catch (e) {}
   try { if (typeof aacAjusteCarregar === 'function') await aacAjusteCarregar(true); } catch (e) {}
   await apCarregarFamilias();
