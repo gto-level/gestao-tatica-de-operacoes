@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '03/12 10:40';
+var GTO_BUILD = '03/12 11:30';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -7489,6 +7489,9 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--azm);box
                 <strong>reprovado/cancelado na família</strong>, <strong>acima do limite DPV</strong>
                 e <strong>faturamento mínimo</strong>. Se TODO fornecedor do item cai em uma
                 dessas, abrir o PATEC não muda nada.
+                <br>Os itens vêm do <strong>mapa do dia</strong> (as duas filas de abrir); os
+                fornecedores e a Q18, do <strong>Montar base</strong>; o status na família, da
+                <strong>Consulta Família</strong>.
               </div>
             </div>
             <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
@@ -85976,6 +85979,113 @@ function apBase(){
 function apChave4(r){ return [apN(r.rc), apN(r.seq), apN(r.num_oport), apN(r.item_op)].join('|'); }
 function apChave3(r){ return [apN(r.rc), apN(r.seq), apN(r.num_oport)].join('|'); }
 
+// ── a base dos fornecedores: o MONTAR BASE ──────────────────────
+// André, 03/12: "a base do fornecedor você precisa pegar do montar
+// base (backlog), Q18 também."
+//
+// É a mesma origem que a montagem do Analista Completo usa — backlog e
+// Q18 do Montar base, mais a Consulta Família para o status do
+// fornecedor na família. Nada aqui depende de a base do Analista
+// Completo já ter sido montada: a pergunta "vale a pena abrir?" é
+// anterior a isso.
+var _apFam = { carregado:false, r:null, erro:'' };
+
+function apArq(k){
+  try { return (_aagArq && _aagArq[k]) || null; } catch (e) { return null; }
+}
+
+// os fornecedores de cada item, direto do backlog
+function apIndiceBacklog(){
+  var out = { ok:false, erro:'', porItem:{}, linhas:0, nome:'', quando:'',
+              semValor:false, semFat:false, semSap:false };
+  var bk = apArq('backlog');
+  if (!bk || !(bk.linhas || []).length) {
+    out.erro = 'o Backlog não está carregado no Montar base';
+    return out;
+  }
+  var c = {
+    rc:  aagCol(bk.cab, ['RC']),            seq: aagCol(bk.cab, ['SEQ']),
+    op:  aagCol(bk.cab, ['NUMERO_OPORTUNIDADE']),
+    iop: aagCol(bk.cab, ['ITEM_OPORTUNIDADE']),
+    fatMin: aagCol(bk.cab, ['FATURAMENTO_MINIMO']),
+    vpf: aagCol(bk.cab, ['VALOR_PEDIDOFINAL','VALOR_PEDIDO_RELATORIO','VALOR_PEDIDO_FINAL']),
+    idSap: aagCol(bk.cab, ['ID_SAP_FORNECEDOR']),
+    cnpj:  aagCol(bk.cab, ['CNPJ']),
+    pos:   aagCol(bk.cab, ['POSICAO_FORNECEDOR']),
+    forn:  aagCol(bk.cab, ['NOME_FORNECEDOR'])
+  };
+  var faltam = ['rc','seq','op','iop'].filter(function(k){ return c[k] === -1; });
+  if (faltam.length) {
+    out.erro = 'o Backlog não tem as colunas: ' + faltam.join(', ');
+    return out;
+  }
+  // a mesma régua de centavos da montagem: coluna sem casa decimal veio
+  // em centavos e é dividida por 100
+  var escPed = aagEscalaColuna(bk.linhas, c.vpf);
+  var escFat = aagEscalaColuna(bk.linhas, c.fatMin);
+  bk.linhas.forEach(function(l){
+    var rc = aagId(l[c.rc]);
+    if (!rc) return;
+    var o = { rc:rc, seq:aagId(l[c.seq]), op:aagId(l[c.op]), iop:aagId(l[c.iop]),
+      idSap: c.idSap === -1 ? '' : aagTxt(l[c.idSap]),
+      cnpj:  c.cnpj  === -1 ? '' : aagTxt(l[c.cnpj]),
+      forn:  c.forn  === -1 ? '' : aagTxt(l[c.forn]),
+      pos:   c.pos   === -1 ? '' : aagTxt(l[c.pos]),
+      fatMin:    c.fatMin === -1 ? 0 : aagNum(l[c.fatMin]) / escFat.div,
+      vlrPedido: c.vpf    === -1 ? 0 : aagNum(l[c.vpf])    / escPed.div };
+    var ch = [o.rc, o.seq, o.op, o.iop].join('|');
+    (out.porItem[ch] = out.porItem[ch] || []).push(o);
+    out.linhas++;
+  });
+  out.ok = true;
+  out.nome = bk.nome || '';
+  out.quando = bk.quando || '';
+  out.semValor = c.vpf === -1; out.semFat = c.fatMin === -1; out.semSap = c.idSap === -1;
+  return out;
+}
+
+// a Q18 do Montar base: qualquer justificativa preenchida é impedimento
+function apIndiceQ18(){
+  var out = { ok:false, mapa:{}, n:0, nome:'' };
+  var q = apArq('q18');
+  if (!q || !(q.linhas || []).length) return out;
+  var qCod = aagCol(q.cab, ['COD SAP AJUST','COD. SAP AJUST','COD_SAP_AJUST','COD. SAP',
+                            'COD SAP','COD_SAP','CODIGO_SAP','ID_SAP_FORNECEDOR']);
+  var qJus = aagCol(q.cab, ['JUSTIFICATIVA','SITUACAO','STATUS','MOTIVO']);
+  if (qCod === -1) qCod = 0;
+  q.linhas.forEach(function(l){
+    var k = aagChaveSap(l[qCod]);
+    if (!k) return;
+    var motivo = qJus === -1 ? '' : aagTxt(l[qJus]);
+    if (qJus !== -1 && !motivo) return;
+    if (out.mapa[k] === undefined) { out.mapa[k] = motivo || 'Impedido'; out.n++; }
+  });
+  out.ok = true; out.nome = q.nome || '';
+  return out;
+}
+
+// o status do fornecedor NA FAMÍLIA do item, com o ajuste manual na
+// frente de tudo — é o mesmo caminho da montagem
+function apStatusForn(item, l){
+  try {
+    if (typeof _aacAjuste !== 'undefined' && _aacAjuste && _aacAjuste.itens) {
+      var aj = _aacAjuste.itens[aacChaveCampos(l.rc, l.seq, l.op, l.iop, l.idSap)];
+      if (aj && aj.letra) return aj.letra;
+    }
+  } catch (e) {}
+  var f = _apFam.r;
+  if (!f || !f.temBase || f.semIndice || !f.recorteCheio) return '';
+  if (!item.familia || !l.idSap) return '';
+  var k = cfmCod(item.familia) + '|' + cfmSap(l.idSap);
+  var achou = f.pares[k];
+  if (!achou) return '';                       // falta cadastro não bloqueia ninguém
+  if (String(achou).length > 1 && l.cnpj) {
+    var fino = f.comCnpj[k + '#' + cfmSap(l.cnpj)];
+    if (fino && String(fino).length === 1) achou = fino;
+  }
+  return achou;
+}
+
 // ── o motivo do bloqueio, sem o parecer ──────────────────────────
 var AP_MOTIVOS = [
   { k:'q18',    t:'Fornecedor impedido na Q18',            ico:'🚫', cor:'var(--vm)' },
@@ -85989,47 +86099,49 @@ function apMotivo(k){
 }
 
 // A mesma ordem de aagClassificar, pulando as três condições do
-// parecer. O ajuste de status feito à mão vale aqui também — é o
-// mesmo aacStatusEfetivo que o Analista Completo usa.
-function apBloqueioLinha(r){
-  var gv = function(c){ var v = _g(r, c); return v === '—' ? '' : v; };
-  if (aagIgual(gv('q18'), 'Impedido')) return 'q18';
-  var letras = '';
-  try { letras = aacStatusEfetivo(r).letras; } catch (e) { letras = ''; }
-  if (aagSegEntraNaRegra(gv('segmento_familia')) && aagStatusBloqueia(letras)) return 'fam';
-  var N = aagNum(gv('vlr_pedido')), M = aagNum(gv('fat_min'));
-  if (N > AAG_DPV_LIMITE) return 'dpv';
-  if (M > N) return 'fatmin';
+// parecer. item = a linha do mapa (dela vêm família e segmento);
+// l = a linha do fornecedor no backlog.
+function apBloqueioLinha(item, l, q18){
+  if (q18 && q18.mapa[aagChaveSap(l.idSap)]) return 'q18';
+  if (aagSegEntraNaRegra(item.segmento) && aagStatusBloqueia(apStatusForn(item, l))) return 'fam';
+  if (l.vlrPedido > AAG_DPV_LIMITE) return 'dpv';
+  if (l.fatMin > l.vlrPedido) return 'fatmin';
   return '';
 }
 
 // ── a análise ────────────────────────────────────────────────────
 function apAnalisar(){
   var base = apBase();
+  var bk = apIndiceBacklog();
+  var q18 = apIndiceQ18();
   var out = { itens:[], liberar:[], manter:[], sem:[], total:base.length,
-              temAA:false, linhasAA:0, por3:0, motivos:{} };
-  var aac = (typeof _aacDados !== 'undefined' && _aacDados) ? _aacDados : [];
-  out.temAA = !!aac.length;
-  out.linhasAA = aac.length;
-  var p4 = {}, p3 = {};
-  aac.forEach(function(l){
-    var k4 = [apN(_g(l,'rc')), apN(_g(l,'seq')), apN(_g(l,'op')), apN(_g(l,'itemop'))].join('|');
-    var k3 = [apN(_g(l,'rc')), apN(_g(l,'seq')), apN(_g(l,'op'))].join('|');
-    (p4[k4] = p4[k4] || []).push(l);
-    (p3[k3] = p3[k3] || []).push(l);
+              bk:bk, q18:q18, fam:_apFam, motivos:{}, por3:0 };
+  // índice por RC+item+oportunidade, para o caso de o item da OP faltar
+  // em um dos dois lados
+  var p3 = {};
+  Object.keys(bk.porItem).forEach(function(k){
+    var p = k.split('|');
+    var k3 = p[0] + '|' + p[1] + '|' + p[2];
+    (p3[k3] = p3[k3] || []).push.apply(p3[k3], bk.porItem[k]);
   });
   base.forEach(function(r){
-    var g = p4[apChave4(r)];
-    var por = '4';
-    // o item da OP falta em uma das bases com alguma frequência: antes
-    // de dizer "sem base", tento a chave sem ele — e a tela conta
-    // quantos entraram por aí
-    if (!g || !g.length) { g = p3[apChave3(r)]; por = '3'; if (g && g.length) out.por3++; }
-    var o = { r:r, chave:apChave4(r), fila:apFilaDe(r), casouPor:(g && g.length) ? por : '',
-              fornecedores:(g || []).length, vivos:0, motivos:{}, veredito:'', porque:'' };
-    if (!g || !g.length) { o.veredito = 'sem'; out.sem.push(o); out.itens.push(o); return; }
+    var item = { rc:aagId(r.rc), seq:aagId(r.seq), op:aagId(r.num_oport), iop:aagId(r.item_op),
+                 familia:String(r.familia || '').trim(),
+                 segmento:String(r.seguimento || '').trim() };
+    var ch = [item.rc, item.seq, item.op, item.iop].join('|');
+    var g = bk.porItem[ch];
+    if (!g || !g.length) {
+      g = p3[item.rc + '|' + item.seq + '|' + item.op];
+      if (g && g.length) out.por3++;
+    }
+    var o = { r:r, chave:ch, fila:apFilaDe(r), familia:item.familia, segmento:item.segmento,
+              fornecedores:(g || []).length, vivos:0, motivos:{}, veredito:'', porque:'',
+              lista:(g || []) };
+    if (!bk.ok || !g || !g.length) {
+      o.veredito = 'sem'; out.sem.push(o); out.itens.push(o); return;
+    }
     g.forEach(function(l){
-      var b = apBloqueioLinha(l);
+      var b = apBloqueioLinha(item, l, q18);
       if (!b) { o.vivos++; return; }
       o.motivos[b] = (o.motivos[b] || 0) + 1;
     });
@@ -86136,7 +86248,7 @@ function apDesenharVeredito(a){
     +   apCard('manter', '🔵', 'Seguir para PATEC', a.manter.length, 'var(--az)', 'var(--azc)',
              pct(a.manter.length) + '% dos itens · pelo menos um fornecedor de pé')
     +   apCard('sem', '⚪', 'Sem base de fornecedores', a.sem.length, 'var(--tx2)', 'var(--cin)',
-             'o Analista Completo não tem linha para estes itens')
+             'o Backlog do Montar base não tem linha para estes itens')
     +   apCard('tudo', '📦', 'Itens nas duas filas', a.total, 'var(--azm)', '#fff',
              'o recorte do mapa que esta aba analisa')
     + '</div></div>';
@@ -86325,7 +86437,8 @@ function apDesenhar(){
     } catch (e) {}
     fonte.innerHTML = apNum(a.total) + ' item(ns) nas duas filas'
       + (dt ? ' · ' + apEsc(dt) : '')
-      + ' · Analista Completo com <b>' + apNum(a.linhasAA) + '</b> linha(s)';
+      + ' · backlog com <b>' + apNum(a.bk.linhas) + '</b> linha(s)'
+      + ' · Q18 com <b>' + apNum(a.q18.n) + '</b> impedido(s)';
   }
 
   // o que a tela precisa dizer antes de o André confiar no número
@@ -86338,14 +86451,40 @@ function apDesenhar(){
     else if (!a.total)
       p.push('<span style="color:var(--am)">⚠ O mapa de hoje não tem nenhum item nas filas '
         + 'de abrir PATEC' + (_apFila ? ' (com este filtro de fila)' : '') + '.</span>');
-    if (!a.temAA)
-      p.push('<span style="color:var(--vm)">✗ O Analista Completo não está carregado, e é '
-        + 'dele que vêm os fornecedores de cada item — sem ele a análise não tem o que '
-        + 'responder. Suba/abra o Analista Completo e volte aqui.</span>');
+    if (!a.bk.ok)
+      p.push('<span style="color:var(--vm)">✗ ' + apEsc(a.bk.erro) + ' — e é dele que vêm os '
+        + 'fornecedores de cada item. Suba o Backlog em <strong>Montar base</strong> e volte '
+        + 'aqui.</span>');
     else if (a.sem.length)
       p.push('<span style="color:var(--am)">⚠ ' + apNum(a.sem.length) + ' item(ns) das filas '
-        + 'não têm nenhuma linha de fornecedor no Analista Completo — eles ficam no card '
+        + 'não têm nenhuma linha de fornecedor no Backlog — eles ficam no card '
         + '"Sem base de fornecedores", fora do veredito.</span>');
+    if (a.bk.ok && !a.q18.ok)
+      p.push('<span style="color:var(--vm)">✗ A Q18 não está carregada no Montar base — a '
+        + 'condição "fornecedor impedido" não está valendo, e ela costuma ser a que mais '
+        + 'tira item.</span>');
+    if (a.bk.ok && (a.bk.semValor || a.bk.semFat || a.bk.semSap)) {
+      var _f = [];
+      if (a.bk.semSap)   _f.push('ID_SAP_FORNECEDOR (sem ela a Q18 e a família não cruzam)');
+      if (a.bk.semValor) _f.push('VALOR_PEDIDOFINAL (sem ela o limite DPV não vale)');
+      if (a.bk.semFat)   _f.push('FATURAMENTO_MINIMO (sem ela essa condição não vale)');
+      p.push('<span style="color:var(--am)">⚠ O Backlog veio sem: ' + apEsc(_f.join(' · '))
+        + '.</span>');
+    }
+    var _fam = a.fam && a.fam.r;
+    if (a.bk.ok) {
+      if (!_fam || !_fam.temBase)
+        p.push('<span style="color:var(--am)">⚠ Sem a Consulta Família eu não sei o status do '
+          + 'fornecedor na família — essa condição não está valendo.</span>');
+      else if (_fam.semIndice)
+        p.push('<span style="color:var(--am)">⚠ A base de famílias é anterior ao índice de '
+          + 'status: suba a Consulta Família de novo para essa condição passar a valer.</span>');
+      else if (!_fam.recorteCheio)
+        p.push('<span style="color:var(--am)">⚠ A Consulta Família foi gravada com o recorte "'
+          + apEsc(_fam.filtro || '—') + '", que não traz reprovados nem cancelados. A condição '
+          + 'da família está DESLIGADA — com esse recorte ela diria que está tudo certo '
+          + 'justamente nos itens que deveria barrar.</span>');
+    }
     if (a.por3)
       p.push('<span style="color:var(--tx2)">' + apNum(a.por3) + ' item(ns) casaram pela chave '
         + 'RC + item + oportunidade, sem o item da OP (ele falta em uma das duas bases).</span>');
@@ -86368,7 +86507,9 @@ function apDesenhar(){
       + '<strong>acima do limite DPV (' + apNum(AAG_DPV_LIMITE) + ')</strong> e '
       + '<strong>faturamento mínimo</strong> — as quatro na mesma ordem do Analista Completo. '
       + 'Fornecedor barrado SÓ pelo parecer continua contando como de pé: sem laudo, ele ainda '
-      + 'pode ser aprovado.';
+      + 'pode ser aprovado.<br>Os fornecedores e a Q18 vêm do <strong>Montar base</strong>, e o '
+      + 'status na família, da <strong>Consulta Família</strong> — as mesmas bases que a '
+      + 'montagem do Analista Completo usa.';
   }
 }
 
@@ -86410,24 +86551,51 @@ function apExportar(){
 }
 
 // ── abrir e recarregar ───────────────────────────────────────────
+// o status do fornecedor na família das RCs destas duas filas. Busca
+// uma vez por abertura: é um documento por bloco de famílias.
+async function apCarregarFamilias(){
+  try {
+    var fams = {};
+    var base = (typeof _radarDados !== 'undefined' && _radarDados) ? _radarDados : [];
+    base.forEach(function(r){
+      if (AP_FILAS.indexOf(apFilaDe(r)) === -1) return;
+      var f = String(r.familia || '').trim();
+      if (f) fams[f] = 1;
+    });
+    _apFam = { carregado:true, erro:'',
+               r: await cfmStatusDeFamilias(Object.keys(fams)) };
+  } catch (e) {
+    _apFam = { carregado:true, r:null, erro:String((e && e.message) || e) };
+  }
+}
+
+async function apGarantir(){
+  // o backlog e a Q18 ficam guardados no Firebase pelo Montar base
+  try {
+    if ((!apArq('backlog') || !apArq('q18')) && typeof aagCarregarGuardadas === 'function')
+      await aagCarregarGuardadas();
+  } catch (e) {}
+  try { if (typeof _govUrgGarantirDados === 'function') await _govUrgGarantirDados(); } catch (e) {}
+  try { if (typeof aacAjusteCarregar === 'function') await aacAjusteCarregar(true); } catch (e) {}
+  await apCarregarFamilias();
+}
+
 async function apAbrir(){
   apDesenhar();
-  var precisa = false;
-  if (!(typeof _radarDados !== 'undefined' && _radarDados && _radarDados.length)) precisa = true;
-  if (!(typeof _aacDados !== 'undefined' && _aacDados && _aacDados.length)) precisa = true;
-  if (!precisa) return;
+  var temMapa = (typeof _radarDados !== 'undefined' && _radarDados && _radarDados.length);
+  if (temMapa && apArq('backlog') && apArq('q18') && _apFam.carregado) return;
   var av = document.getElementById('ap-aviso');
   if (av) av.innerHTML = '<div style="font-size:11px;color:var(--tx2);margin-top:.7rem">'
-    + '⏳ buscando o mapa e a base de fornecedores...</div>';
-  try { if (typeof _govUrgGarantirDados === 'function') await _govUrgGarantirDados(); } catch (e) {}
-  try { if (typeof _anmGarantirDados === 'function') await _anmGarantirDados(); } catch (e) {}
-  try { if (typeof aacAjusteCarregar === 'function') await aacAjusteCarregar(true); } catch (e) {}
+    + '⏳ buscando o mapa, o backlog e a Q18 do Montar base...</div>';
+  await apGarantir();
   apDesenhar();
 }
 async function apRecarregar(){
+  var av = document.getElementById('ap-aviso');
+  if (av) av.innerHTML = '<div style="font-size:11px;color:var(--tx2);margin-top:.7rem">'
+    + '⏳ relendo o mapa e as bases do Montar base...</div>';
   try { if (typeof fbCarregarRadar === 'function') await fbCarregarRadar(); } catch (e) {}
-  try { if (typeof _anmGarantirDados === 'function') await _anmGarantirDados(); } catch (e) {}
-  try { if (typeof aacAjusteCarregar === 'function') await aacAjusteCarregar(true); } catch (e) {}
+  await apGarantir();
   _apAberto = '';
   apDesenhar();
 }
