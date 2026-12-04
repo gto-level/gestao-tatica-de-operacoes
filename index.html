@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '04/12 04:20';
+var GTO_BUILD = '04/12 05:30';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -3479,6 +3479,8 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--azm);box
               abertura de PATEC e do Controle de negociação (a medição; sem medição cadastrada,
               os últimos 90 dias). Nada sai duas vezes: a RC que já vinha em aberto e foi
               <strong>redistribuída hoje</strong> aparece uma vez só, na linha de hoje, marcada.
+              E quando a distribuição deixou o item <strong>sem comprador</strong>, a planilha usa
+              o dono que o dash já mostra, em vez de sair no nome de ninguém.
               Cinco colunas no fim: <strong>Origem</strong>, <strong>Distribuído em</strong>,
               <strong>Já estava com</strong>, <strong>Prazo combinado</strong> e
               <strong>Situação do prazo</strong>.
@@ -33738,6 +33740,13 @@ function mdxPendentesCtrl(chaves, linhasHoje){
       // saiu de novo hoje: a linha de hoje passa a contar a história
       h.jaAberto = { isoDia:i.data, prazo:i.prazo || '', venceu:!!i.vencido,
                      nome:i.nome || '' };
+      // a distribuição de hoje pode ter deixado o item SEM comprador
+      // (ninguém marcado na atividade): quem manda, então, é o dono que
+      // já o tinha — senão a linha sai no nome de ninguém
+      if (i.nome && MDX_SEM_DONO.indexOf(String(h.nome || '').trim()) !== -1) {
+        h.nome = i.nome;
+        h.jaAberto.recuperado = true;
+      }
       marcadas++;
       return;
     }
@@ -33760,6 +33769,50 @@ function mdxPendentesCtrl(chaves, linhasHoje){
   return { novas:out, marcadas:marcadas };
 }
 
+// ── O DONO QUE O DASH JÁ MOSTRA (04/12, terceira rodada) ────────
+//
+// André: "os 252 já distribuídos não aparecem na lista, e estes já
+// estão com marcação do comprador no próprio dash."
+//
+// A trava só age na HORA de distribuir. Quem exporta sem redistribuir
+// continua com a distribuição velha — a de 03/12, em que ninguém
+// estava marcado na linha Abrir PATEC e todos os itens saíram como
+// "(sem ninguém na atividade)". A planilha então mostrava item sem
+// comprador mesmo com o dash sabendo de quem era.
+//
+// O dash sabe porque guarda o índice de donos (gpDonoInfo): quem
+// recebeu cada item na última distribuição. É dele que a planilha
+// passa a tirar o comprador quando a linha sai sem ninguém — sem
+// depender da janela do período nem de redistribuir.
+var MDX_SEM_DONO = ['', '(na fila)', '(sem ninguém na atividade)',
+                    '(sem ninguém na atividade)'.toUpperCase()];
+function _mdxDonoDoDash(i){
+  try {
+    var o = gpDonoInfo(String(i.rc || '').trim() + '|' + String(i.seq || '').trim());
+    if (!o || !o.n) return null;
+    if (typeof cpEstaFora === 'function' && cpEstaFora(o.n)) return null;
+    var dias = 0;
+    try { dias = mdCotaAtv(i.statusChave).dias || 0; } catch (e) { dias = 0; }
+    var prazo = (o.d && dias) ? gpMaisDiasUteis(o.d, dias) : '';
+    return { nome:o.n, isoDia:o.d || '', prazo:prazo || '',
+             venceu: !!(prazo && prazo < cpHojeISO()), doDash:true };
+  } catch (e) { return null; }
+}
+// completa as linhas que saíram sem comprador; devolve quantas achou
+function mdxCompletarDono(linhas){
+  var n = 0;
+  (linhas || []).forEach(function(i){
+    if (i.jaAberto) return;                       // já veio do período
+    if (MDX_SEM_DONO.indexOf(String(i.nome || '').trim()) === -1) return;
+    var d = _mdxDonoDoDash(i);
+    if (!d) return;
+    i.nome = d.nome;
+    i.jaAberto = d;
+    n++;
+  });
+  return n;
+}
+
 // as cinco colunas que só as abas com pendência levam
 function _mdxPendDe(i){
   // a pendência da linha: ou ela é uma linha de dia anterior, ou é uma
@@ -33771,6 +33824,10 @@ var CTRL_EXCEL_COLS_PEND = [
   { t:'Origem', wch:30, v:function(i){
       if (i.pendente) return 'pendente de dia anterior';
       if (!i.jaAberto) return 'distribuição de hoje';
+      // veio do índice de donos do dash: a distribuição de hoje tinha
+      // deixado o item sem comprador
+      if (i.jaAberto.doDash || i.jaAberto.recuperado)
+        return 'já distribuído antes (comprador do dash)';
       // com a trava de 04/12 o item fica com o mesmo comprador; quando
       // mudou de mão, a planilha tem de dizer
       return String(i.jaAberto.nome || '').trim() === String(i.nome || '').trim()
@@ -33889,12 +33946,14 @@ function mdxAbaCtrl(chaves, base){
   else if (chaves === CTRL_NEG) cols = CTRL_EXCEL_COLS.concat(CTRL_EXCEL_COLS_NEG);
   // o que ainda falta dos dias anteriores entra nas duas abas que são
   // distribuídas uma vez por semana
-  var pend = [], marcadas = 0;
+  var pend = [], marcadas = 0, doDash = 0;
   if (temPend) {
     cols = cols.concat(CTRL_EXCEL_COLS_PEND);
     var r = mdxPendentesCtrl(chaves, linhas);
     pend = r.novas;
     marcadas = r.marcadas;
+    // o que o período não alcançou, mas o dash sabe de quem é
+    doDash = mdxCompletarDono(linhas);
     linhas = linhas.concat(pend);
   }
   var cab = cols.map(function(c){ return c.t; });
@@ -33911,7 +33970,8 @@ function mdxAbaCtrl(chaves, base){
   ws['!autofilter'] = { ref: XLSX.utils.encode_range({
     s:{ r:0, c:0 }, e:{ r:Math.max(1, aoa.length) - 1, c:cab.length - 1 } }) };
   return { ws:ws, n:linhas.length, colunas:cab.length, pendentes:pend.length,
-           redistribuidos:marcadas, emAberto:pend.length + marcadas };
+           redistribuidos:marcadas, doDash:doDash,
+           emAberto:pend.length + marcadas + doDash };
 }
 
 // ── a coluna ORP/PMM ─────────────────────────────────────────────
@@ -34104,6 +34164,14 @@ async function mdxExportarComContatos(){
   // o que ficou em aberto nas distribuições anteriores entra nas abas
   // Abrir PATEC e Negociar
   if (st) st.innerHTML = '⏳ procurando o que ficou em aberto dos dias anteriores...';
+  // o índice de donos é o que o dash mostra na coluna Comprador: sem
+  // ele, item já distribuído sai sem nome na planilha
+  try {
+    if (typeof gpCarregarDono === 'function'
+        && !Object.keys(((typeof _gpDono !== 'undefined' && _gpDono) || {}).itens || {}).length) {
+      await gpCarregarDono();
+    }
+  } catch (e) { console.warn('donos:', e); }
   try { await mdxCarregarPendentes(); } catch (e) { console.warn('pendentes:', e); }
   var r = mdExportarDistribuicao();
   if (st) {
@@ -34111,7 +34179,7 @@ async function mdxExportarComContatos(){
     else {
       var som = function(campo){
         return (r.abas || []).reduce(function(t, a){ return t + (a[campo] || 0); }, 0); };
-      var pend = som('pendentes'), redis = som('redistribuidos');
+      var pend = som('pendentes'), redis = som('redistribuidos'), dash = som('doDash');
       var oc = (r.abas || []).filter(function(a){ return a.doMapa; })[0];
       // o período tem de aparecer: é ele que explica por que a conta
       // bate (ou não) com o Controle da tela
@@ -34122,11 +34190,13 @@ async function mdxExportarComContatos(){
                                          + 'nenhuma medição cadastrada') + ')</span>'
         : '';
       st.innerHTML = '<span style="color:var(--vd)">✓ ' + cpEsc(r.arquivo) + '</span>'
-        + ((pend + redis)
-            ? ' <span style="color:var(--az)">· ' + cpNum(pend + redis) + ' item(ns) em aberto '
-              + 'de dias anteriores nas abas Abrir PATEC e Negociar'
-              + (redis ? ' — ' + cpNum(pend) + ' em linha própria e ' + cpNum(redis)
-                         + ' já na distribuição de hoje (marcados como "redistribuído")' : '')
+        + ((pend + redis + dash)
+            ? ' <span style="color:var(--az)">· ' + cpNum(pend + redis + dash)
+              + ' item(ns) em aberto de dias anteriores nas abas Abrir PATEC e Negociar'
+              + ((redis || dash)
+                  ? ' — ' + cpNum(pend) + ' em linha própria, ' + cpNum(redis)
+                    + ' já na distribuição de hoje e ' + cpNum(dash)
+                    + ' com o comprador recuperado do dash' : '')
               + '</span>' + per : per)
         + (_mdxPend && _mdxPend.erro
             ? ' <span style="color:var(--vm)">· ✗ não consegui ler as distribuições '
@@ -34184,7 +34254,7 @@ function mdExportarDistribuicao(){
       XLSX.utils.book_append_sheet(wb, a.ws, g.nome);
       resumo.push({ aba:g.nome, n:a.n, colunas:a.colunas, padrao:'controle',
                     pendentes:a.pendentes || 0, redistribuidos:a.redistribuidos || 0,
-                    emAberto:a.emAberto || 0 });
+                    doDash:a.doDash || 0, emAberto:a.emAberto || 0 });
     });
 
     // ── a aba Outras Cotações, inteira ──────────────────────────
