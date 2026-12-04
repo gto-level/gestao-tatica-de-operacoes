@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '04/12 02:10';
+var GTO_BUILD = '04/12 04:20';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -3475,10 +3475,13 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--azm);box
               <br>
               <strong>04/12 —</strong> como Abrir PATEC e Negociação são distribuídos uma vez
               por semana, essas duas abas saem também com o que <strong>ainda falta dos dias
-              anteriores</strong> (mesma conta do Controle de abertura de PATEC e do Controle de
-              negociação, últimos 90 dias), sem repetir o que saiu hoje, e com quatro colunas
-              no fim: <strong>Origem</strong>, <strong>Distribuído em</strong>,
-              <strong>Prazo combinado</strong> e <strong>Situação do prazo</strong>.
+              anteriores</strong> — mesma conta e <strong>mesmo período</strong> do Controle de
+              abertura de PATEC e do Controle de negociação (a medição; sem medição cadastrada,
+              os últimos 90 dias). Nada sai duas vezes: a RC que já vinha em aberto e foi
+              <strong>redistribuída hoje</strong> aparece uma vez só, na linha de hoje, marcada.
+              Cinco colunas no fim: <strong>Origem</strong>, <strong>Distribuído em</strong>,
+              <strong>Já estava com</strong>, <strong>Prazo combinado</strong> e
+              <strong>Situação do prazo</strong>.
               A oitava aba é a <strong>Outras Cotações</strong> do MAPA desta sessão, inteira,
               como está no arquivo.
             </div>
@@ -33304,7 +33307,61 @@ function mdCalcular(itens, pessoas, atividades, cotaDia, cotaSemana, dias, itens
     });
   })();
 
+  // ── ITEM JÁ DISTRIBUÍDO NÃO VOLTA PARA O RATEIO (04/12) ─────────
+  //
+  // André: "os itens de Abrir PATEC já distribuídos não podem ser
+  // redistribuídos — têm que ficar com o comprador até a abertura.
+  // Porém quando vou tirar a listagem eles não estão aparecendo: pela
+  // foto a Rhayanne tem 74 ainda para abrir e na planilha não
+  // apareceu."
+  //
+  // O que aconteceu em 03/12: ninguém estava marcado na linha Abrir
+  // PATEC da tabela, então as 978 RCs caíram todas em "(sem ninguém na
+  // atividade)" — os itens da Rhayanne, que já eram dela, perderam o
+  // dono no meio do caminho.
+  //
+  // A regra "fica com quem já recebeu" existia desde 12/11, mas valia
+  // só se a pessoa estivesse marcada na atividade NAQUELE dia. Para
+  // Abrir PATEC e Negociação isso está errado: a distribuição é
+  // semanal, e no meio da semana ninguém remarca a linha. Agora, nessas
+  // duas frentes, o item em aberto com dono é TRAVADO: vai para ele sem
+  // passar pelo rateio, pela cota ou pela marcação do dia.
+  //
+  // A única exceção é o comprador que saiu da equipe — aí o item muda
+  // de mão e a tela diz de quem era.
+  var MD_TRAVA_FILAS = CTRL_PATEC.concat(CTRL_NEG);
+  res.travados = 0;
+  res.travadosFora = [];     // dono saiu da equipe: o item mudou de mão
+  res.travadosPor = {};      // quantos por comprador, para a tela
+  function mdDonoTravado(b){
+    var cont = {}, melhor = '', q = 0;
+    (b.itens || []).forEach(function(it){
+      if (MD_TRAVA_FILAS.indexOf(it.statusChave) === -1) return;
+      var d = gpDonoDe(String(it.rc || '') + '|' + String(it.seq || ''));
+      if (!d) return;
+      cont[d] = (cont[d] || 0) + 1;
+      if (cont[d] > q) { q = cont[d]; melhor = d; }
+    });
+    return melhor;
+  }
+
   ordenados.forEach(function(b){
+    var travado = mdDonoTravado(b);
+    if (travado) {
+      var saiu = false;
+      try { saiu = cpEstaFora(travado); } catch (e) { saiu = false; }
+      if (!saiu && res.pessoas[travado]) {
+        b.__mantido = true; b.__travado = true;
+        res.mantidos += b.n;
+        res.travados += b.n;
+        res.travadosPor[travado] = (res.travadosPor[travado] || 0) + b.n;
+        entregarBloco(b, travado);
+        return;
+      }
+      // o dono não está mais na equipe (ou não foi listado hoje): o
+      // item volta para o rateio, mas isso NÃO pode ser silencioso
+      res.travadosFora.push({ nome:travado, rc:b.itens[0].rc, n:b.n, saiu:saiu });
+    }
     // ninguém marcado em todas as atividades desta oportunidade: ela
     // fica sem dono em vez de cair na mão de quem não faz
     var quemFaz = quemCobre(b);
@@ -33379,12 +33436,17 @@ function mdCalcular(itens, pessoas, atividades, cotaDia, cotaSemana, dias, itens
       if (p.n < m.n) melhor = n;
     });
 
+    entregarBloco(b, melhor);
+  });
+
+  function entregarBloco(b, melhor){
     var pm = res.pessoas[melhor];
     var at = mdAtvNorm(atividades[melhor]);
     pm.blocos.push(b);
     b.itens.forEach(function(it){
       it.pessoa = melhor;
       it.mantido = !!b.__mantido;
+      it.travado = !!b.__travado;
       it.prioPrazoOp = !!b.prioOp;
       it.foraAtividade = at.indexOf(mdAtvDe(it.statusChave)) === -1;
       pm.itens.push(it); pm.n++;
@@ -33400,14 +33462,18 @@ function mdCalcular(itens, pessoas, atividades, cotaDia, cotaSemana, dias, itens
         pm.tipo[it.tipo]++;
         if (it.statusChave === 'emitir') pm.tipoEmitir[it.tipo]++;
       }
-      if (it.foraAtividade) {
+      // item travado não é "caiu na mão de quem não faz": ele é de
+      // quem já o tinha, de propósito. Contar como fora da atividade
+      // encheria a tela de aviso falso.
+      if (it.foraAtividade && !b.__travado) {
         pm.fora++;
         res.foraAtividade.push({ nome:melhor, rc:it.rc, seq:it.seq, op:it.op,
                                  status:mdStatusNome(it.statusChave) });
       }
+      if (it.foraAtividade && b.__travado) it.foraAtividade = false;
     });
     if (b.n > cota) res.estourou.push({ nome:melhor, rc:b.itens[0].rc, n:b.n });
-  });
+  }
 
   // ── reap: sem agrupamento nenhum, só quantidade igual ───────────
   // Aqui não existe oportunidade nem SLA. A regra de repartição que ele
@@ -33592,35 +33658,89 @@ function _mdxDoMapa(){
 var MDX_PEND_DIAS = 90;
 var _mdxPend = null;     // { patec:[], neg:[], ini, fim, erro }
 
-async function mdxCarregarPendentes(){
+// O PERÍODO (04/12, depois do primeiro teste dele)
+//
+// Na primeira versão eu usei 90 dias para trás. O Controle da tela usa
+// o período da MEDIÇÃO — e aí a planilha trouxe 238 pendentes de
+// negociação contra os 166 da tela, com distribuições de setembro que
+// a tela nem conta. Número que não bate com a tela é número que
+// ninguém usa. Então a janela aqui é a mesma: a medição em que cai a
+// data da distribuição (ou a última que já começou). Sem medição
+// cadastrada, aí sim 90 dias — e a tela diz qual dos dois foi.
+function mdxJanelaPend(){
   var fim = mdxDataDist();
+  var meds = (typeof _monMeds !== 'undefined' && _monMeds) ? _monMeds : [];
+  var dentro = null, anterior = null;
+  meds.forEach(function(m){
+    if (!m || !m.inicio) return;
+    if (m.inicio <= fim && fim <= (m.fim || fim)) { if (!dentro) dentro = m; return; }
+    if (m.inicio <= fim && (!anterior || m.inicio > anterior.inicio)) anterior = m;
+  });
+  var m = dentro || anterior;
+  if (m) return { ini:m.inicio, fim:fim, de:'medição', medFim:m.fim || '' };
   var d = new Date(fim + 'T12:00:00');
   d.setDate(d.getDate() - MDX_PEND_DIAS);
-  var ini = d.toISOString().slice(0, 10);
+  return { ini:d.toISOString().slice(0, 10), fim:fim, de:'90 dias', medFim:'' };
+}
+
+async function mdxCarregarPendentes(){
+  // a lista de medições pode não ter sido carregada ainda: quem abre a
+  // tela e distribui direto não passou pela Governança
+  try {
+    if (typeof monCarregarLista === 'function'
+        && (typeof _monMeds === 'undefined' || !(_monMeds || []).length)) {
+      await monCarregarLista();
+    }
+  } catch (e) { console.warn('mdxJanelaPend/medições:', e); }
+  var j = mdxJanelaPend();
+  var ini = j.ini, fim = j.fim;
   try {
     var c = await monCombinadoDe(ini, fim);
     if (!c) { _mdxPend = { erro:'não consegui ler as distribuições anteriores' }; return; }
     var abertos = function(b){
       return ((b && b.itens) || []).filter(function(i){ return !i.feito; });
     };
-    _mdxPend = { ini:ini, fim:fim, erro:'', temMapa:!!c.temMapa, mapaDe:c.mapaDe,
+    _mdxPend = { ini:ini, fim:fim, de:j.de, erro:'', temMapa:!!c.temMapa, mapaDe:c.mapaDe,
                  patec:abertos(c.patec), neg:abertos(c.neg) };
   } catch (e) {
     _mdxPend = { erro:String((e && (e.message || e.code)) || e) };
   }
 }
 
-// as linhas pendentes de um grupo, sem repetir o que já saiu hoje
-function mdxPendentesCtrl(chaves, jaTem){
-  if (!_mdxPend || _mdxPend.erro) return [];
+// As linhas pendentes de um grupo.
+//
+// 04/12, segunda rodada: na primeira versão o que já tinha saído na
+// distribuição de hoje era simplesmente descartado da pendência. Deu
+// isto: o André subiu o MAPA novo, distribuiu as 978 RCs de Abrir
+// PATEC — ou seja, redistribuiu quase tudo que estava em aberto — e a
+// planilha saiu com DOIS pendentes, contra os 252 da tela. Os outros
+// 250 estavam lá, mas misturados e sem dizer que já arrastavam.
+//
+// Agora a linha de hoje que já vinha em aberto é MARCADA (jaAberto):
+// leva a data da primeira distribuição, o prazo, se venceu e com quem
+// estava. Nada some, nada duplica, e a soma bate com a tela.
+function mdxPendentesCtrl(chaves, linhasHoje){
+  var vazio = { novas:[], marcadas:0 };
+  if (!_mdxPend || _mdxPend.erro) return vazio;
   var fonte = (chaves === CTRL_PATEC) ? _mdxPend.patec
             : (chaves === CTRL_NEG   ? _mdxPend.neg : null);
-  if (!fonte || !fonte.length) return [];
-  var doMapa = _mdxDoMapa(), out = [];
+  if (!fonte || !fonte.length) return vazio;
+  var hoje = {};
+  (linhasHoje || []).forEach(function(i){
+    hoje[String(i.rc).trim() + '|' + String(i.seq).trim()] = i; });
+  var doMapa = _mdxDoMapa(), out = [], jaTem = {}, marcadas = 0;
   fonte.forEach(function(i){
     var k = String(i.rc).trim() + '|' + String(i.seq).trim();
-    if (jaTem[k]) return;
+    if (jaTem[k]) return;      // a mesma RC em duas distribuições: vale a mais antiga
     jaTem[k] = 1;
+    var h = hoje[k];
+    if (h) {
+      // saiu de novo hoje: a linha de hoje passa a contar a história
+      h.jaAberto = { isoDia:i.data, prazo:i.prazo || '', venceu:!!i.vencido,
+                     nome:i.nome || '' };
+      marcadas++;
+      return;
+    }
     var m = doMapa[k] || { rc:i.rc, seq:i.seq };
     out.push({ nome:i.nome, rc:i.rc, seq:i.seq, statusChave:i.statusChave,
       dia:0, isoDia:i.data, pendente:true, venceu:!!i.vencido, prazo:i.prazo || '',
@@ -33637,19 +33757,40 @@ function mdxPendentesCtrl(chaves, jaTem){
     if (a.nome !== b.nome) return String(a.nome).localeCompare(String(b.nome), 'pt-BR');
     return String(a.rc).localeCompare(String(b.rc));
   });
-  return out;
+  return { novas:out, marcadas:marcadas };
 }
 
-// as quatro colunas que só as abas com pendência levam
+// as cinco colunas que só as abas com pendência levam
+function _mdxPendDe(i){
+  // a pendência da linha: ou ela é uma linha de dia anterior, ou é uma
+  // linha de hoje que já vinha em aberto
+  if (i.pendente) return { isoDia:i.isoDia, prazo:i.prazo, venceu:i.venceu, nome:i.nome };
+  return i.jaAberto || null;
+}
 var CTRL_EXCEL_COLS_PEND = [
-  { t:'Origem', wch:24, v:function(i){
-      return i.pendente ? 'pendente de dia anterior' : 'distribuição de hoje'; } },
+  { t:'Origem', wch:30, v:function(i){
+      if (i.pendente) return 'pendente de dia anterior';
+      if (!i.jaAberto) return 'distribuição de hoje';
+      // com a trava de 04/12 o item fica com o mesmo comprador; quando
+      // mudou de mão, a planilha tem de dizer
+      return String(i.jaAberto.nome || '').trim() === String(i.nome || '').trim()
+        ? 'em aberto com ele desde a distribuição anterior'
+        : 'mudou de comprador (estava em aberto antes)'; } },
   { t:'Distribuído em', wch:14, v:function(i, d){
-      return i.isoDia ? cpDataBR(i.isoDia) : (d.dataBR || ''); } },
+      var p = _mdxPendDe(i);
+      return (p && p.isoDia) ? cpDataBR(p.isoDia) : (d.dataBR || ''); } },
+  // quem já tinha recebido o item, quando não é quem recebeu hoje —
+  // é o que mostra o item que anda de mão em mão sem ser feito
+  { t:'Já estava com', wch:18, v:function(i){
+      var p = _mdxPendDe(i);
+      if (!p || !p.nome) return '';
+      return String(p.nome).trim() === String(i.nome || '').trim() ? '' : p.nome; } },
   { t:'Prazo combinado', wch:16, v:function(i){
-      return i.prazo ? cpDataBR(i.prazo) : ''; } },
+      var p = _mdxPendDe(i);
+      return (p && p.prazo) ? cpDataBR(p.prazo) : ''; } },
   { t:'Situação do prazo', wch:18, v:function(i){
-      return i.pendente ? (i.venceu ? 'fora do prazo' : 'no prazo') : ''; } }
+      var p = _mdxPendDe(i);
+      return p ? (p.venceu ? 'fora do prazo' : 'no prazo') : ''; } }
 ];
 
 function mdxLinhasCtrl(chaves){
@@ -33748,13 +33889,12 @@ function mdxAbaCtrl(chaves, base){
   else if (chaves === CTRL_NEG) cols = CTRL_EXCEL_COLS.concat(CTRL_EXCEL_COLS_NEG);
   // o que ainda falta dos dias anteriores entra nas duas abas que são
   // distribuídas uma vez por semana
-  var pend = [];
+  var pend = [], marcadas = 0;
   if (temPend) {
     cols = cols.concat(CTRL_EXCEL_COLS_PEND);
-    var jaTem = {};
-    linhas.forEach(function(i){
-      jaTem[String(i.rc).trim() + '|' + String(i.seq).trim()] = 1; });
-    pend = mdxPendentesCtrl(chaves, jaTem);
+    var r = mdxPendentesCtrl(chaves, linhas);
+    pend = r.novas;
+    marcadas = r.marcadas;
     linhas = linhas.concat(pend);
   }
   var cab = cols.map(function(c){ return c.t; });
@@ -33770,7 +33910,8 @@ function mdxAbaCtrl(chaves, base){
   });
   ws['!autofilter'] = { ref: XLSX.utils.encode_range({
     s:{ r:0, c:0 }, e:{ r:Math.max(1, aoa.length) - 1, c:cab.length - 1 } }) };
-  return { ws:ws, n:linhas.length, colunas:cab.length, pendentes:pend.length };
+  return { ws:ws, n:linhas.length, colunas:cab.length, pendentes:pend.length,
+           redistribuidos:marcadas, emAberto:pend.length + marcadas };
 }
 
 // ── a coluna ORP/PMM ─────────────────────────────────────────────
@@ -33968,11 +34109,25 @@ async function mdxExportarComContatos(){
   if (st) {
     if (!r) st.innerHTML = '';
     else {
-      var pend = (r.abas || []).reduce(function(t, a){ return t + (a.pendentes || 0); }, 0);
+      var som = function(campo){
+        return (r.abas || []).reduce(function(t, a){ return t + (a[campo] || 0); }, 0); };
+      var pend = som('pendentes'), redis = som('redistribuidos');
       var oc = (r.abas || []).filter(function(a){ return a.doMapa; })[0];
+      // o período tem de aparecer: é ele que explica por que a conta
+      // bate (ou não) com o Controle da tela
+      var per = (_mdxPend && !_mdxPend.erro && _mdxPend.ini)
+        ? ' <span style="color:var(--tx2)">(em aberto desde ' + cpDataBR(_mdxPend.ini)
+          + (_mdxPend.de === 'medição' ? ', mesmo período do Controle'
+                                       : ', últimos ' + MDX_PEND_DIAS + ' dias — '
+                                         + 'nenhuma medição cadastrada') + ')</span>'
+        : '';
       st.innerHTML = '<span style="color:var(--vd)">✓ ' + cpEsc(r.arquivo) + '</span>'
-        + (pend ? ' <span style="color:var(--az)">· ' + cpNum(pend) + ' item(ns) em aberto '
-                  + 'de dias anteriores entraram nas abas Abrir PATEC e Negociar</span>' : '')
+        + ((pend + redis)
+            ? ' <span style="color:var(--az)">· ' + cpNum(pend + redis) + ' item(ns) em aberto '
+              + 'de dias anteriores nas abas Abrir PATEC e Negociar'
+              + (redis ? ' — ' + cpNum(pend) + ' em linha própria e ' + cpNum(redis)
+                         + ' já na distribuição de hoje (marcados como "redistribuído")' : '')
+              + '</span>' + per : per)
         + (_mdxPend && _mdxPend.erro
             ? ' <span style="color:var(--vm)">· ✗ não consegui ler as distribuições '
               + 'anteriores (' + cpEsc(_mdxPend.erro) + '): as abas saíram só com a '
@@ -34028,7 +34183,8 @@ function mdExportarDistribuicao(){
       var a = mdxAbaCtrl(g.chaves, mdxDataDist());
       XLSX.utils.book_append_sheet(wb, a.ws, g.nome);
       resumo.push({ aba:g.nome, n:a.n, colunas:a.colunas, padrao:'controle',
-                    pendentes:a.pendentes || 0 });
+                    pendentes:a.pendentes || 0, redistribuidos:a.redistribuidos || 0,
+                    emAberto:a.emAberto || 0 });
     });
 
     // ── a aba Outras Cotações, inteira ──────────────────────────
@@ -34107,12 +34263,39 @@ function mdAvisoMantidos(res){
   if (!res) return '';
   var n = +res.mantidos || 0;
   var perdidos = res.donoPerdido || [];
-  if (!n && !perdidos.length) return '';
+  var trav = +res.travados || 0;
+  var travFora = res.travadosFora || [];
+  if (!n && !perdidos.length && !trav && !travFora.length) return '';
   var h = '';
-  if (n) {
+  // 04/12 — os itens travados de Abrir PATEC e Negociação, por
+  // comprador: é esta lista que ele confere contra o Controle
+  if (trav) {
+    var por = res.travadosPor || {};
+    var quem = Object.keys(por).sort(function(a, b){ return por[b] - por[a]; });
+    h += '<div style="font-size:11px;color:var(--azm);margin-top:4px">🔐 <strong>'
+      + cpNum(trav) + '</strong> item(ns) de <strong>Abrir PATEC</strong> e '
+      + '<strong>Negociação</strong> continuaram com quem já os tinha — não foram '
+      + 'redistribuídos nem dependem da marcação de hoje: '
+      + cpEsc(quem.map(function(k){ return k + ' (' + por[k] + ')'; }).join(' · '))
+      + '.</div>';
+  }
+  if (travFora.length) {
+    var somaF = travFora.reduce(function(a, p){ return a + p.n; }, 0);
+    var nf = {};
+    travFora.forEach(function(p){
+      var k = p.nome + (p.saiu ? ' (fora da equipe)' : ' (não está na lista de hoje)');
+      nf[k] = (nf[k] || 0) + p.n; });
+    h += '<div style="font-size:11px;color:var(--am);margin-top:4px">⚠ <strong>'
+      + cpNum(somaF) + '</strong> item(ns) de Abrir PATEC / Negociação <strong>mudaram de '
+      + 'mão</strong>: o comprador que os tinha não está disponível — '
+      + cpEsc(Object.keys(nf).map(function(k){ return k + ': ' + nf[k]; }).join(' · '))
+      + '. Para mantê-los, ponha o nome dele na lista de compradores e distribua de novo.</div>';
+  }
+  if (n - trav > 0) {
     h += '<div style="font-size:11px;color:var(--azm);margin-top:4px">🔒 <strong>'
-      + cpNum(n) + '</strong> item(ns) ficaram com quem já era dono, de distribuições '
-      + 'anteriores — eles não entram no rateio e podem passar da cota da pessoa.</div>';
+      + cpNum(n - trav) + '</strong> item(ns) de outras filas ficaram com quem já era dono, '
+      + 'de distribuições anteriores — eles não entram no rateio e podem passar da cota '
+      + 'da pessoa.</div>';
   }
   if (perdidos.length) {
     var soma = perdidos.reduce(function(a, p){ return a + p.n; }, 0);
@@ -34125,6 +34308,30 @@ function mdAvisoMantidos(res){
           .join(' · ')) + '.</div>';
   }
   return h;
+}
+
+// QUAIS atividades ficaram sem ninguém (04/12)
+//
+// Em 03/12 ninguém estava marcado na linha Abrir PATEC e 978 RCs
+// saíram sem dono — a tela dizia só "978 sem ninguém na atividade", sem
+// dizer QUAL atividade. Quem lê isso não sabe onde clicar. Agora o
+// aviso nomeia a linha e diz o que fazer.
+function mdAvisoSemAtividade(res){
+  var l = (res && res.semAtividade) || [];
+  if (!l.length) return '';
+  var por = {};
+  l.forEach(function(i){
+    var a = mdStatusNome(i.statusChave) || '(sem status)';
+    por[a] = (por[a] || 0) + 1;
+  });
+  var nomes = Object.keys(por).sort(function(a, b){ return por[b] - por[a]; });
+  return '<div style="font-size:11px;color:var(--vm);margin-top:4px;background:var(--vmc);'
+    + 'border:1px solid var(--vm);border-radius:7px;padding:.5rem .7rem;line-height:1.6">'
+    + '⚠ <strong>' + cpNum(l.length) + '</strong> item(ns) ficaram <strong>sem comprador'
+    + '</strong> porque ninguém está marcado na atividade deles: '
+    + cpEsc(nomes.map(function(k){ return k + ' (' + por[k] + ')'; }).join(' · '))
+    + '. Marque alguém nessa(s) linha(s) da tabela e distribua de novo — do jeito que está, '
+    + 'esses itens saem na planilha como “(sem ninguém na atividade)”.</div>';
 }
 
 // ══════════════════ SIMULAÇÃO DA DISTRIBUIÇÃO ════════════════════
@@ -34618,11 +34825,7 @@ function mdSimHTML(recado){
     + (tot.mov ? ' + ' + tot.mov : '') + '</div></td></tr>';
   h += '</tbody></table></div>';
 
-  if ((res.semAtividade || []).length) {
-    h += '<div style="font-size:11px;color:var(--vm);margin-top:6px">⚠ '
-      + cpNum(res.semAtividade.length) + ' item(ns) sem ninguém marcado na atividade — '
-      + 'esses não entram nem no bolo, porque ninguém da equipe faz aquilo hoje.</div>';
-  }
+  h += mdAvisoSemAtividade(res);
   var pm = _mdSim.partidasMao || [];
   if (pm.length) {
     var ops = {};
@@ -35001,6 +35204,7 @@ async function mdDistribuir(){
     + cpNum(res.fila.length) + ' na fila'
     + (res.semAtividade.length ? ' · ' + cpNum(res.semAtividade.length) + ' sem ninguém na atividade' : '')
     + '.</span>'
+    + mdAvisoSemAtividade(res)
     + mdAvisoDiasCurtos(res)
     + mdAvisoMantidos(res)
     + mdAvisoMemorizado(res)
