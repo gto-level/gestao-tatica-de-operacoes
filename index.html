@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '04/12 05:30';
+var GTO_BUILD = '04/12 06:15';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -33786,15 +33786,70 @@ function mdxPendentesCtrl(chaves, linhasHoje){
 // depender da janela do período nem de redistribuir.
 var MDX_SEM_DONO = ['', '(na fila)', '(sem ninguém na atividade)',
                     '(sem ninguém na atividade)'.toUpperCase()];
+
+// O HISTÓRICO INTEIRO DAS DISTRIBUIÇÕES (04/12, quarta rodada)
+//
+// André: "mas eu não tenho a relação das RCs já distribuídas — o dash
+// não consegue puxar automático e colocar na planilha?"
+//
+// Consegue, e não depende de ele informar nada. O índice de donos
+// (gpDonoInfo) é podado por tamanho e por idade, então não é fonte
+// suficiente sozinho. A fonte boa é a mesma que o Controle da tela lê:
+// as distribuições gravadas, uma por dia, em distribuicao_mapa. Aqui
+// elas são varridas INTEIRAS — sem janela de período e sem depender do
+// que está na memória —, guardando para cada RC o primeiro dia em que
+// ela foi distribuída e o último comprador que ficou com ela.
+var _mdxHist = null;    // { itens:{ 'rc|seq':{nome, desde} }, dists, erro }
+
+async function mdxCarregarHistorico(){
+  try {
+    var db = getDB();
+    if (!db) { _mdxHist = { itens:{}, dists:0, erro:'sem base nesta frente' }; return; }
+    var snap = await db.collection(MD_COL).get();
+    var fim = mdxDataDist(), docs = [];
+    snap.forEach(function(doc){
+      var d = doc.data() || {};
+      docs.push({ data:d.data || doc.id, lista:d.distribuicao || [] });
+    });
+    docs.sort(function(a, b){ return a.data < b.data ? -1 : 1; });
+    var ix = {}, n = 0;
+    docs.forEach(function(ds){
+      if (!ds.data || ds.data > fim) return;      // nada do futuro
+      n++;
+      (ds.lista || []).forEach(function(p){
+        (p.itens || []).forEach(function(i){
+          var k = String(i.rc || '').trim() + '|' + String(i.seq || '').trim();
+          if (k === '|') return;
+          var o = ix[k];
+          // o primeiro dia fica (é desde quando arrasta); o comprador é
+          // o da distribuição mais recente
+          if (!o) ix[k] = { nome:p.nome, desde:ds.data, ultimo:ds.data };
+          else { o.nome = p.nome; o.ultimo = ds.data; }
+        });
+      });
+    });
+    _mdxHist = { itens:ix, dists:n, erro:'', rcs:Object.keys(ix).length };
+  } catch (e) {
+    _mdxHist = { itens:{}, dists:0, erro:String((e && (e.message || e.code)) || e) };
+  }
+}
+
 function _mdxDonoDoDash(i){
   try {
-    var o = gpDonoInfo(String(i.rc || '').trim() + '|' + String(i.seq || '').trim());
-    if (!o || !o.n) return null;
-    if (typeof cpEstaFora === 'function' && cpEstaFora(o.n)) return null;
+    var k = String(i.rc || '').trim() + '|' + String(i.seq || '').trim();
+    var nome = '', desde = '';
+    var h = (_mdxHist && _mdxHist.itens) ? _mdxHist.itens[k] : null;
+    if (h && h.nome) { nome = h.nome; desde = h.desde || ''; }
+    else {
+      var o = gpDonoInfo(k);
+      if (o && o.n) { nome = o.n; desde = o.d || ''; }
+    }
+    if (!nome) return null;
+    if (typeof cpEstaFora === 'function' && cpEstaFora(nome)) return null;
     var dias = 0;
     try { dias = mdCotaAtv(i.statusChave).dias || 0; } catch (e) { dias = 0; }
-    var prazo = (o.d && dias) ? gpMaisDiasUteis(o.d, dias) : '';
-    return { nome:o.n, isoDia:o.d || '', prazo:prazo || '',
+    var prazo = (desde && dias) ? gpMaisDiasUteis(desde, dias) : '';
+    return { nome:nome, isoDia:desde, prazo:prazo || '',
              venceu: !!(prazo && prazo < cpHojeISO()), doDash:true };
   } catch (e) { return null; }
 }
@@ -34172,6 +34227,9 @@ async function mdxExportarComContatos(){
       await gpCarregarDono();
     }
   } catch (e) { console.warn('donos:', e); }
+  // e o histórico inteiro das distribuições gravadas, que é a fonte
+  // boa: nada aqui depende de o André ter a relação das RCs
+  try { await mdxCarregarHistorico(); } catch (e) { console.warn('histórico:', e); }
   try { await mdxCarregarPendentes(); } catch (e) { console.warn('pendentes:', e); }
   var r = mdExportarDistribuicao();
   if (st) {
@@ -34196,8 +34254,15 @@ async function mdxExportarComContatos(){
               + ((redis || dash)
                   ? ' — ' + cpNum(pend) + ' em linha própria, ' + cpNum(redis)
                     + ' já na distribuição de hoje e ' + cpNum(dash)
-                    + ' com o comprador recuperado do dash' : '')
+                    + ' com o comprador recuperado das distribuições gravadas' : '')
               + '</span>' + per : per)
+        + (_mdxHist && _mdxHist.erro
+            ? ' <span style="color:var(--vm)">· ✗ não consegui ler as distribuições '
+              + 'gravadas (' + cpEsc(_mdxHist.erro) + '): itens já distribuídos podem ter '
+              + 'saído sem comprador</span>'
+            : (_mdxHist ? ' <span style="color:var(--tx2)">· li ' + cpNum(_mdxHist.dists)
+                 + ' distribuição(ões) gravada(s), com ' + cpNum(_mdxHist.rcs || 0)
+                 + ' RC(s) que já têm dono</span>' : ''))
         + (_mdxPend && _mdxPend.erro
             ? ' <span style="color:var(--vm)">· ✗ não consegui ler as distribuições '
               + 'anteriores (' + cpEsc(_mdxPend.erro) + '): as abas saíram só com a '
