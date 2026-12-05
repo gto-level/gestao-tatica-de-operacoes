@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '04/12 06:15';
+var GTO_BUILD = '05/12 12:05';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -3411,6 +3411,14 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--azm);box
                   style="width:120px;font-size:13px;padding:6px 10px;border:1.5px solid var(--brd);border-radius:7px;font-weight:600">
                 <div style="font-size:10px;color:var(--tx2);margin-top:5px;max-width:130px;line-height:1.5">
                   Valem para as atividades que você não ajustar na tabela.
+                </div>
+                <label style="display:block;font-size:10px;color:var(--tx2);font-weight:600;margin:12px 0 4px;letter-spacing:.2px">PRIORIZAR PEDIDO ABAIXO DE (R$)</label>
+                <input type="number" id="md-limite-prio" min="0" step="500" placeholder="16000" onchange="mdPintarAtividades()"
+                  style="width:120px;font-size:13px;padding:6px 10px;border:1.5px solid var(--brd);border-radius:7px;font-weight:600">
+                <div style="font-size:10px;color:var(--tx2);margin-top:5px;max-width:130px;line-height:1.5">
+                  Os itens de <strong>emissão</strong> com VALOR_PEDIDO até esse valor
+                  (inclusive) entram obrigatoriamente e são repartidos em partes iguais.
+                  0 desliga a regra.
                 </div>
               </div>
             </div>
@@ -21659,6 +21667,17 @@ async function stbTrocarData(){
 
 var MD_COL = 'distribuicao_mapa';
 var MD_LIMITE_DPV = 92500;
+// ── PRIORIDADE POR VALOR DO PEDIDO (05/12) ──────────────────────
+// André: "estamos com problemas na emissão de documentação de itens
+// acima de 16k, então preciso direcionar a equipe para priorizar os
+// pedidos abaixo de 16k. As RCs abaixo de 16k (VALOR_PEDIDO — coluna
+// AZ da aba MAPA, BG da aba Emitir pedido patec) devem ser
+// distribuídas igualmente aos compradores selecionados, e entrar
+// obrigatoriamente na distribuição."
+//
+// O limite fica editável na tela: o problema de documentação é de
+// agora, e o número vai mudar.
+var MD_LIMITE_PRIO = 16000;
 var MD_SLA_ALERTA = 60;
 var MD_PRAZO_VALIDO = 90;
 // Os três que a equipe distribui. Os dois de PATEC aparecem na
@@ -22532,6 +22551,35 @@ function mdAtividadesDaTela(nomes){
   return out;
 }
 
+// o teto digitado na tela; vazio volta ao padrão, 0 desliga a regra
+function mdLimitePrioDaTela(){
+  var e = document.getElementById('md-limite-prio');
+  if (!e || String(e.value).trim() === '') {
+    return (_mdCfg && _mdCfg.limitePrio !== undefined && _mdCfg.limitePrio !== null)
+             ? +_mdCfg.limitePrio : MD_LIMITE_PRIO;
+  }
+  return Math.max(0, Math.round(+e.value || 0));
+}
+// o teto que vale no cálculo
+function mdLimitePrio(){
+  if (_mdCfg && _mdCfg.limitePrio !== undefined && _mdCfg.limitePrio !== null)
+    return Math.max(0, +_mdCfg.limitePrio || 0);
+  return MD_LIMITE_PRIO;
+}
+// O item entra na regra? Só emissão (Emitir Pedido, Emitir Pedido
+// PATEC e Manual, e o reap, que também vira pedido), só com valor
+// lido do VALOR_PEDIDO e abaixo do teto. Valor zerado ou coluna
+// ausente NÃO entra: seria o dashboard inventando prioridade.
+function mdAbaixoDoLimite(it, limite){
+  var lim = (limite === undefined) ? mdLimitePrio() : limite;
+  if (!lim) return false;
+  if (!it || MD_EMISSAO.indexOf(it.statusChave) === -1) return false;
+  var v = +it.valor || 0;
+  // 05/12, segunda rodada — ele perguntou por "abaixo OU IGUAL a 16k":
+  // o item que vale exatamente o teto entra.
+  return v > 0 && v <= lim;
+}
+
 async function mdSalvarEquipe(){
   var nomes = mdPessoasDaTela();
   var qtd = nomes.length;
@@ -22543,6 +22591,9 @@ async function mdSalvarEquipe(){
     cotaDia: Math.max(0, Math.round(+(document.getElementById('md-cota-dia') || {}).value || 0)),
     cotaSemana: 0,   // deixou de ser digitada: é itens/dia × dias úteis
     dias: Math.max(1, Math.min(7, Math.round(+(document.getElementById('md-dias') || {}).value || 5))),
+    // 05/12 — o teto do pedido que entra obrigatoriamente; vazio = o
+    // padrão de 16 mil, 0 = regra desligada
+    limitePrio: mdLimitePrioDaTela(),
     porAtividade: Object.keys(quadroAntes).length ? quadroAntes : (_mdCfg.porAtividade || {}),
     capacidade: mdCapDaTela(nomes),
     dataDist: mdDataSel()
@@ -33137,6 +33188,9 @@ function mdCalcular(itens, pessoas, atividades, cotaDia, cotaSemana, dias, itens
     res.pessoas[n] = { nome:n, itens:[], blocos:[], n:0, porDia:new Array(nDias).fill(0),
                        porStatus:{}, tipo:{ L:0, Q:0 }, tipoEmitir:{ L:0, Q:0 }, fora:0, reap:0,
                        emissao:0,
+                       // 05/12 — quantos itens abaixo do teto de valor
+                       // já caíram para ele, para repartir por igual
+                       baixo:0,
                        // itens aptos a emissão que já eram dele de antes
                        herdado:0, aReceber:0, novos:0 };
     MD_STATUS.forEach(function(x){ res.pessoas[n].porStatus[x.chave] = 0; });
@@ -33186,6 +33240,38 @@ function mdCalcular(itens, pessoas, atividades, cotaDia, cotaSemana, dias, itens
   // andem em partes iguais e uma não acabe antes da outra. Por último
   // a etapa 2, Emitir Pedido, que completa a meta de cada um.
   var ordenados = mdBlocos(itens);
+
+  // ── OS PEDIDOS ABAIXO DO TETO DE VALOR (05/12) ─────────────────
+  // André: "preciso que as RCs abaixo de 16k (VALOR_PEDIDO) sejam
+  // distribuídas igualmente aos compradores selecionados; esses itens
+  // deverão obrigatoriamente entrar na distribuição — estamos com
+  // problemas na emissão de documentação de itens acima de 16k."
+  //
+  // Então, para esses itens: não param na fila por cota nem por meta,
+  // e entre os candidatos ganha quem tem MENOS deles até agora. O
+  // bloco inteiro (a oportunidade não se divide) herda a marca.
+  var _limPrio = mdLimitePrio();
+  res.limitePrio = _limPrio;
+  res.baixo = { total:0, rcs:0, porPessoa:{}, porFila:{}, naFila:0, semValor:0, acima:0 };
+  var _rcsBaixo = {};
+  (itens || []).forEach(function(it){
+    if (MD_EMISSAO.indexOf(it.statusChave) === -1) return;
+    if (!_limPrio) return;
+    var v = +it.valor || 0;
+    if (!v) { res.baixo.semValor++; return; }
+    if (v > _limPrio) { res.baixo.acima++; return; }
+    it.baixoValor = true;
+    res.baixo.total++;
+    res.baixo.porFila[it.statusChave] = (res.baixo.porFila[it.statusChave] || 0) + 1;
+    // ele conta em RCs, não em itens: a mesma RC pode ter vários itens
+    _rcsBaixo[String(it.rc || '').trim()] = 1;
+  });
+  res.baixo.rcs = Object.keys(_rcsBaixo).length;
+  ordenados.forEach(function(b){
+    var q = 0;
+    (b.itens || []).forEach(function(it){ if (it.baixoValor) q++; });
+    b.__baixo = q;
+  });
   res.partidos = [];
   ordenados = mdPartirBlocos(ordenados, pessoas, atividades, res.partidos);
   (function(){
@@ -33207,6 +33293,9 @@ function mdCalcular(itens, pessoas, atividades, cotaDia, cotaSemana, dias, itens
         if (a.__pos !== b.__pos) return a.__pos - b.__pos;
         if (a.__fila !== b.__fila) return a.__fila < b.__fila ? -1 : 1;
       }
+      // 05/12 — dentro da etapa, o pedido abaixo do teto de valor vem
+      // primeiro: é o que o André pediu para a equipe atacar
+      if (!!b.__baixo !== !!a.__baixo) return b.__baixo ? 1 : -1;
       // 14/11: dentro da etapa, o prazo da oportunidade manda primeiro
       if (!!b.prioOp !== !!a.prioOp) return b.prioOp ? 1 : -1;
       if (a.prioOp && b.prioOp && b.prazoOpMax !== a.prazoOpMax)
@@ -33377,6 +33466,10 @@ function mdCalcular(itens, pessoas, atividades, cotaDia, cotaSemana, dias, itens
     // Unificado o que vale é a soma dos dois contra a cota da linha.
     var cand = quemFaz.filter(function(n){
       var at = mdAtvNorm(atividades[n]), p = res.pessoas[n], temEspaco = false;
+      // 05/12 — o pedido abaixo do teto entra OBRIGATORIAMENTE: nem a
+      // meta nem a cota da linha o seguram. Quem está marcado na
+      // atividade é candidato, ponto.
+      if (b.__baixo) return true;
       // A meta de emissão é teto das quatro somadas — e o que a pessoa
       // já carrega de antes conta aqui dentro, pelo p.aReceber.
       if (b.__etapa && (p.emissao + p.aReceber) >= metaDe(n)) return false;
@@ -33416,6 +33509,10 @@ function mdCalcular(itens, pessoas, atividades, cotaDia, cotaSemana, dias, itens
       var m = res.pessoas[melhor];
       var cn = cobre(n, b), cm = cobre(melhor, b);
       if (cn !== cm) { if (cn > cm) melhor = n; return; }
+      // 05/12 — "distribuídas igualmente aos compradores
+      // selecionados": entre quem cobre o mesmo, leva quem tem menos
+      // itens abaixo do teto até agora
+      if (b.__baixo && p.baixo !== m.baixo) { if (p.baixo < m.baixo) melhor = n; return; }
       // DENTRO DA FILA, PARTES IGUAIS (10/11). Antes o desempate era
       // pelo total da pessoa, e quem tinha pouco no total levava o
       // bloco mesmo já estando cheio daquela fila. Agora conta quanto
@@ -33453,6 +33550,10 @@ function mdCalcular(itens, pessoas, atividades, cotaDia, cotaSemana, dias, itens
       it.foraAtividade = at.indexOf(mdAtvDe(it.statusChave)) === -1;
       pm.itens.push(it); pm.n++;
       pm.porStatus[it.statusChave] = (pm.porStatus[it.statusChave] || 0) + 1;
+      if (it.baixoValor) {
+        pm.baixo++;
+        res.baixo.porPessoa[melhor] = (res.baixo.porPessoa[melhor] || 0) + 1;
+      }
       if (MD_EMISSAO.indexOf(it.statusChave) !== -1) {
         pm.emissao++;
         // saiu da conta de "ainda vai cair na mão dele" e entrou na de
@@ -33551,6 +33652,22 @@ function mdCalcular(itens, pessoas, atividades, cotaDia, cotaSemana, dias, itens
 
   res.lista = pessoas.map(function(n){ return res.pessoas[n]; });
   res.distribuidos = res.lista.reduce(function(m, p){ return m + p.n; }, 0);
+
+  // ── o fechamento da regra dos abaixo do teto ───────────────────
+  // Um item abaixo do teto que mesmo assim não entrou (ninguém marcado
+  // na atividade dele) NÃO pode passar calado: a regra é "entram
+  // obrigatoriamente", então falhar nela é notícia.
+  (function(){
+    var conta = function(l){
+      var q = 0; (l || []).forEach(function(i){ if (i.baixoValor) q++; }); return q; };
+    res.baixo.naFila = conta(res.fila) + conta(res.semAtividade);
+    res.baixo.distribuidos = res.baixo.total - res.baixo.naFila;
+    res.baixo.acimaMeta = [];
+    (res.lista || []).forEach(function(p){
+      var meta = metaDe(p.nome);
+      if (p.emissao > meta) res.baixo.acimaMeta.push({ nome:p.nome, n:p.emissao, meta:meta });
+    });
+  })();
   return res;
 }
 
@@ -34451,6 +34568,71 @@ function mdAvisoMantidos(res){
 // saíram sem dono — a tela dizia só "978 sem ninguém na atividade", sem
 // dizer QUAL atividade. Quem lê isso não sabe onde clicar. Agora o
 // aviso nomeia a linha e diz o que fazer.
+// ── O PAINEL DOS PEDIDOS ABAIXO DO TETO (05/12) ─────────────────
+// André: "preciso que vc me informe quantos itens tem nessa situação
+// para que eu consiga colocar — essa visão pode ficar na simulação da
+// distribuição."
+//
+// Então aqui sai o número que ele vai usar para decidir: quantos
+// existem, em que fila, quanto foi para cada comprador e o que não
+// coube. Sem valor lido fica à parte, porque item sem VALOR_PEDIDO não
+// é "acima" nem "abaixo" — é desconhecido, e isso muda a decisão.
+function mdPainelBaixo(res){
+  var b = res && res.baixo;
+  if (!b) return '';
+  var lim = +res.limitePrio || 0;
+  if (!lim) {
+    return '<div style="font-size:11px;color:var(--tx2);margin-top:6px">💰 Prioridade por '
+      + 'valor <strong>desligada</strong> (o campo "priorizar pedido abaixo de" está em 0).</div>';
+  }
+  var teto = 'R$ ' + cpNum(lim);
+  var porFila = Object.keys(b.porFila || {}).map(function(k){
+    return mdStatusNome(k) + ' ' + cpNum(b.porFila[k]); }).join(' · ');
+  var porPes = Object.keys(b.porPessoa || {})
+    .sort(function(x, y){ return b.porPessoa[y] - b.porPessoa[x]; })
+    .map(function(k){ return cpEsc(k) + ' <strong>' + cpNum(b.porPessoa[k]) + '</strong>'; })
+    .join(' · ');
+  // O card: o número grande é o que ele vai olhar para decidir quanta
+  // gente colocar na distribuição.
+  var h = '<div style="margin-top:10px;border:1.5px solid var(--vd);border-radius:11px;'
+    + 'padding:.7rem .9rem;background:var(--vdc, var(--bg2))">'
+    + '<div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">'
+    +   '<div>'
+    +     '<div style="font-size:9.5px;font-weight:700;color:var(--tx2);letter-spacing:.4px;'
+    +       'text-transform:uppercase;line-height:1.3">RCs até ' + teto + '<br>a distribuir</div>'
+    +     '<div style="font-size:30px;font-weight:800;line-height:1.1;color:var(--vd)">'
+    +       cpNum(b.rcs || 0) + '</div>'
+    +     '<div style="font-size:10px;color:var(--tx2)">' + cpNum(b.total)
+    +       ' item(ns) de emissão</div>'
+    +   '</div>'
+    +   '<div style="flex:1;min-width:230px;font-size:11px;color:var(--tx2);line-height:1.7">'
+    +     '💰 <strong style="color:var(--tx)">Pedidos com VALOR_PEDIDO até ' + teto
+    +     '</strong> entram obrigatoriamente e vão repartidos por igual.'
+    +     (porFila ? '<br>Por fila: ' + cpEsc(porFila) + '.' : '')
+    +     '<br>Acima do teto: <strong>' + cpNum(b.acima) + '</strong> item(ns)'
+    +     (b.semValor ? ' · sem VALOR_PEDIDO na planilha: <strong>' + cpNum(b.semValor)
+                      + '</strong> (fora da conta)' : '')
+    +     '.'
+    +   '</div>'
+    + '</div>';
+  if (porPes) {
+    h += '<div style="font-size:11px;color:var(--tx2);margin-top:6px;line-height:1.7;'
+      + 'border-top:1px solid var(--brd);padding-top:5px">Por comprador: ' + porPes + '.</div>';
+  }
+  if (b.naFila) {
+    h += '<div style="font-size:11px;color:var(--vm);margin-top:4px">⚠ <strong>'
+      + cpNum(b.naFila) + '</strong> deles NÃO entraram: ninguém está marcado na atividade '
+      + 'deles. Marque alguém e distribua de novo.</div>';
+  }
+  if ((b.acimaMeta || []).length) {
+    h += '<div style="font-size:11px;color:var(--am);margin-top:4px">⚖ Para caberem, estes '
+      + 'passaram da meta de emissão: '
+      + cpEsc(b.acimaMeta.map(function(x){ return x.nome + ' (' + x.n + '/' + x.meta + ')'; })
+          .join(' · ')) + '.</div>';
+  }
+  return h + '</div>';
+}
+
 function mdAvisoSemAtividade(res){
   var l = (res && res.semAtividade) || [];
   if (!l.length) return '';
@@ -34860,6 +35042,10 @@ function mdSimHTML(recado){
     + '(eles vão para os cards do bolo, em cima) e o <strong>+</strong> para dar esses itens '
     + 'a outra pessoa. Quem escolhe <em>qual</em> item é o dash: ao tirar sai o menos urgente, '
     + 'ao colocar entra o mais urgente. Só o botão <strong>Aplicar</strong> grava.</div>';
+
+  // 05/12 — o card dos pedidos até o teto de valor, em cima: é o
+  // número que ele usa para decidir quanta gente colocar
+  h += mdPainelBaixo(res);
 
   // ── os cards do bolo ─────────────────────────────────────────
   h += '<div style="font-size:10px;font-weight:700;color:var(--tx2);letter-spacing:.5px;'
@@ -35339,6 +35525,7 @@ async function mdDistribuir(){
     + cpNum(res.fila.length) + ' na fila'
     + (res.semAtividade.length ? ' · ' + cpNum(res.semAtividade.length) + ' sem ninguém na atividade' : '')
     + '.</span>'
+    + mdPainelBaixo(res)
     + mdAvisoSemAtividade(res)
     + mdAvisoDiasCurtos(res)
     + mdAvisoMantidos(res)
@@ -35789,6 +35976,10 @@ async function mdSalvarCfg(){
       atividades:_mdCfg.atividades || {},
       porAtividade:_mdCfg.porAtividade || {}, dataDist:_mdCfg.dataDist || '',
       cotaDia:+_mdCfg.cotaDia || 0, cotaSemana:+_mdCfg.cotaSemana || 0, dias:+_mdCfg.dias || 5,
+      // sem esta linha o limite se perderia na gravação, como já
+      // aconteceu cinco vezes neste projeto com campo novo
+      limitePrio: (_mdCfg.limitePrio === undefined || _mdCfg.limitePrio === null)
+                    ? MD_LIMITE_PRIO : +_mdCfg.limitePrio,
       atualizadoEm:new Date().toISOString(), atualizadoPor:cpQuem()
     });
     return true;
@@ -35810,7 +36001,9 @@ async function mdCarregarCfg(){
       _mdCfg = { pessoas:d.pessoas||[], qtdPessoas:+d.qtdPessoas||0, atividades:ats,
                  porAtividade:d.porAtividade||{}, capacidade:d.capacidade||{},
                  dataDist:d.dataDist||'',
-                 cotaDia:+d.cotaDia||0, cotaSemana:+d.cotaSemana||0, dias:+d.dias||5 };
+                 cotaDia:+d.cotaDia||0, cotaSemana:+d.cotaSemana||0, dias:+d.dias||5,
+                 limitePrio:(d.limitePrio === undefined || d.limitePrio === null)
+                              ? MD_LIMITE_PRIO : +d.limitePrio };
     }
   } catch (e) { console.warn('mdCarregarCfg:', e); }
 }
@@ -36054,6 +36247,11 @@ function mdPintarCfg(){
   var poe = function(id, v){ var e = document.getElementById(id); if (e && !e.value) e.value = v || ''; };
   poe('md-cota-dia', _mdCfg.cotaDia || '');
   poe('md-dias', _mdCfg.dias || 5);
+  var _lp = document.getElementById('md-limite-prio');
+  if (_lp && _lp.value === '') {
+    _lp.value = (_mdCfg.limitePrio === undefined || _mdCfg.limitePrio === null)
+                  ? MD_LIMITE_PRIO : _mdCfg.limitePrio;
+  }
   var t = document.getElementById('md-nomes');
   if (t && !t.value) t.value = (_mdCfg.pessoas || []).join('\n');
   mdPintarAtividades();
