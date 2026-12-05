@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '05/12 12:05';
+var GTO_BUILD = '05/12 15:20';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -3453,12 +3453,14 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--azm);box
                 onchange="mdUpload(this.files[0]); this.value='';">
             </div></div>
             <div id="md-status" style="margin-top:.7rem;font-size:12px"></div>
+            <div id="md-texto-equipe"></div>
             <div id="md-simulacao"></div>
             <div id="md-resumo"></div>
             <div style="display:flex;gap:8px;margin-top:.9rem;flex-wrap:wrap">
               <button class="btn btn-p" onclick="mdDistribuir()">⚖ Distribuir entre a equipe</button>
               <button class="btn btn-s" onclick="mdSimular()">🔍 Simulação da distribuição</button>
               <button class="btn btn-s" onclick="mdxExportarComContatos()">⬇ Exportar MAPA distribuído</button>
+              <button class="btn btn-s" onclick="mdTextoEquipeAbrir()">📣 Recado para a equipe</button>
               <button class="btn btn-s" onclick="mdApagarDia()"
                 style="border-color:var(--vm);color:var(--vm)">🗑 Apagar a distribuição deste dia</button>
             </div>
@@ -34568,6 +34570,428 @@ function mdAvisoMantidos(res){
 // saíram sem dono — a tela dizia só "978 sem ninguém na atividade", sem
 // dizer QUAL atividade. Quem lê isso não sabe onde clicar. Agora o
 // aviso nomeia a linha e diz o que fazer.
+// ══ O RECADO PARA A EQUIPE (05/12) ═══════════════════════════════
+//
+// André: "preciso criar um card de simulação de texto, para que eu
+// consiga copiar e editar e enviar para a equipe. Ao copiar preciso
+// que seja formatado e bonito."
+//
+// O texto sai dos números da distribuição que ESTÁ GRAVADA no dia —
+// nada é digitado duas vezes. As duas listas de regras no fim são
+// fixas, palavra por palavra, porque ele disse que não podem mudar.
+// A frase de motivação muda: ela lê os últimos dias do Controle de
+// Pedidos e fala do resultado de verdade, para não virar texto
+// decorado que ninguém lê.
+
+var MD_TXT_FAST_PADRAO = 'Tais';
+
+// as frases, por cenário. Dentro do cenário a escolha gira — pela data
+// e pelo botão "outra frase" — para não sair a mesma toda semana.
+var MD_TXT_FRASES = {
+  acima: [
+    'Estamos entregando acima do combinado e isso aparece no número. Mesma pegada hoje: '
+      + 'quem mantém o ritmo é quem fecha o mês tranquilo. Conto com vocês! 🚀',
+    'O ritmo está ótimo e a meta vem caindo todo dia. Vamos segurar essa régua e terminar '
+      + 'a semana com folga. Obrigado pelo empenho de sempre! 💪',
+    'Time voando: estamos acima da meta e com qualidade. Hoje é manter a atenção nos '
+      + 'detalhes do pedido para não voltar nada. Vamos juntos! 🚀',
+    'Resultado acima do esperado — isso é consequência de constância, não de sorte. '
+      + 'Bora fazer mais um dia desses! ⚡'
+  ],
+  perto: [
+    'Estamos muito perto da meta: falta pouco e é no detalhe que a gente vira o jogo. '
+      + 'Atenção nas conferências e vamos fechar o dia no azul! 🚀',
+    'Dá para virar hoje. A diferença é pequena e some com foco na primeira hora da manhã. '
+      + 'Conto com todos! 💪',
+    'A meta está logo ali. Cada pedido emitido cedo é um a menos correndo no fim do dia. '
+      + 'Vamos com tudo! ⚡',
+    'Chegamos quase lá nos últimos dias. Hoje é dia de passar da linha — foco e ritmo! 🚀'
+  ],
+  abaixo: [
+    'O mês é curto e o desafio é grande: precisamos de todos focados e atentos para '
+      + 'aproveitar cada oportunidade. Conto com o empenho de vocês. Vamos juntos! 🚀',
+    'Estamos abaixo do combinado e dá tempo de recuperar — comecem pelos pedidos mais '
+      + 'simples, que destravam volume rápido. Vamos pra cima! 💪',
+    'Precisamos subir o ritmo hoje. Se travar em algum item, me chamem na hora: '
+      + 'problema parado é dia perdido. Juntos a gente vira! ⚡',
+    'Dia de recuperar terreno. Foco no que está na mão de cada um e atenção às regras '
+      + 'abaixo para o pedido não voltar. Conto com vocês! 🚀'
+  ]
+};
+
+// o diagnóstico dos últimos dias, com os números de verdade
+function mdTxtUltimosDias(n){
+  var l = ((typeof _cpHist !== 'undefined' && _cpHist) || [])
+    .filter(function(x){ return x && x.data && (+x.meta || +x.total); })
+    .filter(function(x){ return cpSituacao(x.data) !== 'andamento'; })
+    .slice(0, Math.max(1, n || 3));
+  return l;
+}
+
+function mdTxtDiagnostico(dias){
+  if (!dias.length) return { cenario:'abaixo', frase:'', temDados:false };
+  var feitos = 0, metas = 0, bateram = 0;
+  dias.forEach(function(d){
+    feitos += (+d.total || 0); metas += (+d.meta || 0);
+    if ((+d.meta || 0) && (+d.total || 0) >= (+d.meta || 0)) bateram++;
+  });
+  var pct = metas ? feitos / metas : 0;
+  var cen = pct >= 1 ? 'acima' : (pct >= 0.85 ? 'perto' : 'abaixo');
+  var _ns = dias.map(function(d){ return cpNum(d.total); });
+  var lista = _ns.length > 1
+    ? _ns.slice(0, -1).join(', ') + ' e ' + _ns[_ns.length - 1] : _ns.join('');
+  var media = Math.round(feitos / dias.length);
+  var metaMedia = Math.round(metas / dias.length);
+  var frase = 'Nos últimos ' + dias.length + ' dias fechamos ' + lista
+    + ' pedidos (média de ' + cpNum(media) + ' por dia'
+    + (metaMedia ? ' para uma meta de ' + cpNum(metaMedia) : '') + ')'
+    + (metas ? ' — ' + cpPctTxt(pct) + ' da meta' : '')
+    + (bateram ? ', batendo a meta em ' + bateram
+                 + (dias.length > 1 ? ' dos ' + dias.length + ' dias' : ' dia') : '')
+    + '.';
+  return { cenario:cen, frase:frase, temDados:true, pct:pct, media:media, bateram:bateram };
+}
+
+var _mdTxtGiro = 0;
+function mdTxtMotivacao(cen){
+  var l = MD_TXT_FRASES[cen] || MD_TXT_FRASES.abaixo;
+  // a base é o dia do ano, para dois dias seguidos não caírem na mesma
+  var d = new Date();
+  var dia = Math.floor((d - new Date(d.getFullYear(), 0, 0)) / 86400000);
+  return l[(dia + _mdTxtGiro) % l.length];
+}
+
+// os números da distribuição gravada no dia
+function mdTxtDados(){
+  var r = (_mdDist && _mdDist.res) || null;
+  var o = { ok:!!r, data:(_mdDist && _mdDist.data) || mdDataSel(),
+            por:{}, porPessoa:{}, totalEmissao:0, faltam:0, abrirNeg:0, baixo:0 };
+  if (!r) return o;
+  MD_STATUS.forEach(function(x){ o.por[x.chave] = 0; });
+  (r.lista || []).forEach(function(p){
+    (p.itens || []).forEach(function(it){
+      o.por[it.statusChave] = (o.por[it.statusChave] || 0) + 1;
+      if (MD_EMISSAO.indexOf(it.statusChave) !== -1) {
+        o.totalEmissao++;
+        if (!o.porPessoa[it.statusChave]) o.porPessoa[it.statusChave] = {};
+        o.porPessoa[it.statusChave][p.nome] =
+          (o.porPessoa[it.statusChave][p.nome] || 0) + 1;
+      }
+      if (CTRL_PATEC.indexOf(it.statusChave) !== -1
+          || CTRL_NEG.indexOf(it.statusChave) !== -1) o.abrirNeg++;
+      if (it.baixoValor) o.baixo++;
+    });
+  });
+  // o que ainda falta distribuir: emissão que ficou na fila ou sem
+  // ninguém na atividade
+  var sobra = function(l){
+    var q = 0;
+    (l || []).forEach(function(i){ if (MD_EMISSAO.indexOf(i.statusChave) !== -1) q++; });
+    return q;
+  };
+  o.faltam = sobra(r.fila) + sobra(r.semAtividade);
+  return o;
+}
+
+function _mdTxtLista(obj){
+  var ns = Object.keys(obj || {}).sort(function(a, b){ return obj[b] - obj[a]; });
+  var p = ns.map(function(n){ return n + ' (' + cpNum(obj[n]) + ')'; });
+  if (p.length <= 1) return p.join('');
+  return p.slice(0, -1).join(', ') + ' e ' + p[p.length - 1];
+}
+
+function mdTxtSaudacao(){
+  var h = new Date().getHours();
+  return h < 12 ? 'Bom dia' : (h < 18 ? 'Boa tarde' : 'Boa noite');
+}
+
+// o recado inteiro, em HTML — é o que vai para a área colável
+function mdTextoEquipeHTML(){
+  var d = mdTxtDados();
+  var dias = mdTxtUltimosDias(3);
+  var diag = mdTxtDiagnostico(dias);
+  var fast = (_mdCfg && _mdCfg.fastResp) || MD_TXT_FAST_PADRAO;
+  var poss = (_cpDia && _cpDia.data === d.data) ? (+_cpDia.possibilidades || 0)
+                                                : d.totalEmissao;
+  var nome = function(ch){ return mdStatusNome(ch); };
+  var partes = [];
+  ['emitir','patec','patecman'].forEach(function(ch){
+    if (!d.por[ch]) return;
+    partes.push('<strong>' + cpNum(d.por[ch]) + '</strong>'
+      + (partes.length ? '' : ' itens') + ' em "' + nome(ch) + '"');
+  });
+  if (d.por.reap) partes.push('<strong>' + cpNum(d.por.reap) + '</strong> em "Reaproveitamento"');
+  var frase1 = partes.length
+    ? 'Segue o mapa contendo ' + (partes.length > 1
+        ? partes.slice(0, -1).join(', ') + ' e ' + partes[partes.length - 1]
+        : partes[0]) + ', para análise e possível emissão.'
+    : 'Segue o mapa do dia.';
+
+  // estilos INLINE: são eles que viajam no copiar/colar para o e-mail
+  // ou o Teams. Sem isto o texto chega lá espremido.
+  var _p = ' style="margin:0 0 12px;line-height:1.6"';
+  var _ul = ' style="margin:4px 0 14px;padding-left:22px"';
+  var _li = ' style="margin:3px 0;line-height:1.55"';
+  var h = '<p' + _p + '>' + mdTxtSaudacao() + ', pessoal!</p>'
+    + '<p' + _p + '>' + frase1
+    + (d.abrirNeg ? '<br>Todos estão com itens para abertura de PATEC e Negociação.' : '')
+    + '</p>'
+    + '<p' + _p + '>Com isso, temos <strong>' + cpNum(poss) + '</strong> possibilidades de pedidos para hoje.'
+    + (d.faltam ? ' Além desses, ainda temos outros <strong>' + cpNum(d.faltam)
+                  + '</strong> itens que precisam ser distribuídos.' : '')
+    + '</p>';
+
+  if (diag.temDados) h += '<p' + _p + '>' + diag.frase + '</p>';
+  h += '<p' + _p + '>' + mdTxtMotivacao(diag.cenario) + '</p>';
+
+  var linhas = [];
+  ['emitir','patec','patecman','reap'].forEach(function(ch){
+    var m = d.porPessoa[ch];
+    if (m && Object.keys(m).length)
+      linhas.push('<li' + _li + '><strong>' + nome(ch) + ':</strong> '
+        + cpEsc(_mdTxtLista(m)) + '</li>');
+  });
+  if (fast) linhas.push('<li' + _li + '><strong>Fast:</strong> ' + cpEsc(fast) + '</li>');
+  if (linhas.length) h += '<p' + _p + '><strong>Onde cada um está:</strong></p>'
+    + '<ul' + _ul + '>' + linhas.join('') + '</ul>';
+
+  h += '<p' + _p + '><strong>No Mapa contém Regras dos filtros e divisão:</strong></p>'
+    + '<ul' + _ul + '>'
+    + '<li' + _li + '>Pedidos com Valores de julgamento abaixo de R$ 1.000,00</li>'
+    + '<li' + _li + '>Valores de R$ 1.000 a R$ 16.000, até 50% (1 proposta)</li>'
+    + '<li' + _li + '>Valores de R$ 1.000 a R$ 16.000, acima de 50% (2 ou mais propostas)</li>'
+    + '</ul>'
+    + '<p' + _p + '>Valores de R$ 16.000,00 a R$ 92.500,00, menor ou igual a 30% (1 proposta)</p>'
+    + '<p' + _p + '>📋 <strong>Na emissão dos pedidos, conferir:</strong></p>'
+    + '<ul' + _ul + '>'
+    + '<li' + _li + '>Data da remessa (sempre +5 dias a partir da data do fornecedor); revisar início e fim do prazo</li>'
+    + '<li' + _li + '>Diligenciador</li>'
+    + '<li' + _li + '>Texto do cabeçalho</li>'
+    + '<li' + _li + '>IVAs e valores</li>'
+    + '<li' + _li + '>Folga</li>'
+    + '<li' + _li + '>Og de compras 5910</li>'
+    + '</ul>';
+  return '<div style="font-family:Segoe UI,Calibri,Arial,sans-serif;font-size:14px;'
+    + 'color:#1f2937">' + h + '</div>';
+}
+
+// a versão em texto puro, para quem colar onde não aceita formatação
+function mdTextoEquipeTxt(html){
+  var d = document.createElement('div');
+  d.innerHTML = String(html || '')
+    .replace(/<\/p>/gi, '</p>\n\n').replace(/<p[^>]*>/gi, '<p>').replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<li[^>]*>/gi, '• ').replace(/<\/li>/gi, '\n')
+    .replace(/<\/ul>/gi, '</ul>\n');
+  return (d.textContent || '').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+// ── o card na tela ─────────────────────────────────────────────
+var _mdTxtAberto = false;
+
+async function mdTextoEquipeAbrir(){
+  var box = document.getElementById('md-texto-equipe');
+  if (!box) return;
+  if (_mdTxtAberto) { _mdTxtAberto = false; box.innerHTML = ''; return; }
+  if (!_mdDist || !_mdDist.res) {
+    box.innerHTML = '<div class="al al-a" style="margin-top:.8rem;font-size:12px">'
+      + '⚠ Não há distribuição gravada em ' + cpDataBR(mdDataSel()) + '. '
+      + 'Distribua primeiro — o recado é montado com os números do dia.</div>';
+    _mdTxtAberto = true;
+    return;
+  }
+  box.innerHTML = '<div class="al al-b" style="margin-top:.8rem;font-size:12px">'
+    + '⏳ Montando o recado...</div>';
+  _mdTxtAberto = true;
+  // o histórico dos dias é o que dá a frase de motivação com números
+  // de verdade; sem ele, o recado sai sem essa parte em vez de inventar
+  try {
+    if (typeof cpCarregarHistorico === 'function'
+        && !((typeof _cpHist !== 'undefined' && _cpHist) || []).length) {
+      await cpCarregarHistorico();
+    }
+    if (typeof cpCarregarDia === 'function'
+        && (!_cpDia || _cpDia.data !== _mdDist.data)) await cpCarregarDia(_mdDist.data);
+  } catch (e) { console.warn('mdTextoEquipeAbrir:', e); }
+  mdTextoEquipePintar();
+}
+
+function mdTextoEquipePintar(){
+  var box = document.getElementById('md-texto-equipe');
+  if (!box) return;
+  var fast = (_mdCfg && _mdCfg.fastResp) || MD_TXT_FAST_PADRAO;
+  box.innerHTML = '<div class="cd" style="border-top:3px solid var(--vd);margin-top:.9rem">'
+    + '<div class="cd-t" style="justify-content:space-between">'
+    +   '<span>📣 Recado para a equipe — ' + cpDataBR(_mdDist.data) + '</span>'
+    +   '<span style="display:flex;gap:8px;align-items:center">'
+    +     '<button class="btn btn-p" onclick="mdTextoEquipeCopiar()">📋 Copiar formatado</button>'
+    +     '<button class="btn btn-s" onclick="mdTextoEquipeGirar()" '
+    +       'title="trocar a frase de motivação">↻ Outra frase</button>'
+    +     '<button class="btn btn-s" onclick="mdTextoEquipeRefazer()">⟳ Refazer</button>'
+    +     '<button class="btn btn-s" onclick="mdTextoEquipeAbrir()">✕ Fechar</button>'
+    +   '</span></div>'
+    + '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:11px;'
+    +   'color:var(--tx2);margin-bottom:.5rem">'
+    +   '<span>Edite aqui mesmo antes de copiar — nada disto é gravado.</span>'
+    +   '<span style="display:flex;gap:5px;align-items:center">FAST com:'
+    +     '<input id="md-txt-fast" value="' + cpEsc(fast) + '" onchange="mdTextoEquipeFast()"'
+    +     ' style="width:120px;font-size:12px;padding:3px 7px;border:1.5px solid var(--brd);'
+    +     'border-radius:6px"></span>'
+    + '</div>'
+    + '<div id="md-txt-corpo" contenteditable="true" '
+    +   'style="border:1.5px solid var(--brd);border-radius:10px;padding:1rem 1.2rem;'
+    +   'background:var(--bg2);font-size:13.5px;line-height:1.75;max-height:460px;'
+    +   'overflow:auto;outline:none">' + mdTextoEquipeHTML() + '</div>'
+    + '<div id="md-txt-status" style="font-size:11.5px;margin-top:.5rem;color:var(--tx2)">'
+    +   'O texto sai dos números da distribuição deste dia. As duas listas de regras no fim '
+    +   'são fixas.</div>'
+    + '</div>';
+}
+
+function mdTextoEquipeRefazer(){
+  var c = document.getElementById('md-txt-corpo');
+  if (c) c.innerHTML = mdTextoEquipeHTML();
+  var st = document.getElementById('md-txt-status');
+  if (st) st.innerHTML = '<span style="color:var(--az)">↻ Texto refeito com os números do '
+    + 'dia — o que você tinha editado foi substituído.</span>';
+}
+
+function mdTextoEquipeGirar(){
+  _mdTxtGiro++;
+  mdTextoEquipeRefazer();
+  var st = document.getElementById('md-txt-status');
+  if (st) st.innerHTML = '<span style="color:var(--az)">↻ Outra frase de motivação.</span>';
+}
+
+function mdTextoEquipeFast(){
+  var e = document.getElementById('md-txt-fast');
+  if (!e) return;
+  _mdCfg = _mdCfg || {};
+  _mdCfg.fastResp = String(e.value || '').trim();
+  mdTextoEquipeRefazer();
+  try { mdSalvarCfg(); } catch (err) { console.warn('fastResp:', err); }
+}
+
+// Copiar COM formatação: o clipboard leva text/html e text/plain. Quem
+// colar no e-mail ou no Teams recebe o texto formatado; quem colar no
+// bloco de notas recebe o texto limpo.
+async function mdTextoEquipeCopiar(){
+  var c = document.getElementById('md-txt-corpo');
+  var st = document.getElementById('md-txt-status');
+  if (!c) return;
+  var html = c.innerHTML;
+  var txt = mdTextoEquipeTxt(html);
+  var diz = function(cor, msg){ if (st) st.innerHTML = '<span style="color:' + cor + '">'
+    + msg + '</span>'; };
+  try {
+    if (navigator.clipboard && window.ClipboardItem) {
+      await navigator.clipboard.write([new ClipboardItem({
+        'text/html': new Blob([html], { type:'text/html' }),
+        'text/plain': new Blob([txt], { type:'text/plain' })
+      })]);
+      diz('var(--vd)', '✓ Copiado com formatação. Cole no e-mail ou no Teams.');
+      return true;
+    }
+  } catch (e) { console.warn('clipboard rico:', e); }
+  // sem a API rica: seleciona o bloco e copia, que preserva a formatação
+  try {
+    var sel = window.getSelection(), rg = document.createRange();
+    rg.selectNodeContents(c); sel.removeAllRanges(); sel.addRange(rg);
+    var ok = document.execCommand('copy');
+    sel.removeAllRanges();
+    if (ok) { diz('var(--vd)', '✓ Copiado com formatação.'); return true; }
+  } catch (e2) { console.warn('execCommand:', e2); }
+  try {
+    await navigator.clipboard.writeText(txt);
+    diz('var(--am)', '✓ Copiado como texto simples — este navegador não deixou copiar '
+      + 'com formatação.');
+    return true;
+  } catch (e3) {
+    diz('var(--vm)', '✗ Não consegui copiar. Selecione o texto acima e use Ctrl+C.');
+    return false;
+  }
+}
+
+// ── AS POSSIBILIDADES DE PEDIDO SAEM DA DISTRIBUIÇÃO (05/12) ────
+//
+// André: "ao finalizar a distribuição de pedidos pela simulação e
+// aplicar a distribuição, a soma dos cards abaixo deve replicar para a
+// possibilidade de pedidos — mas deve ser apenas dos itens
+// distribuídos. Emitir pedido, emitir pedido PATEC, emitir pedido
+// PATEC manual e reaproveitamento. Deverá ser preenchido de forma
+// automática no Controle de Pedidos."
+//
+// São as quatro filas de emissão (MD_EMISSAO) e só o que foi
+// DISTRIBUÍDO: o que ficou na fila ou sem comprador não é
+// possibilidade de pedido de ninguém.
+function mdContaEmissaoDistribuida(res){
+  var por = {}, total = 0;
+  MD_EMISSAO.forEach(function(ch){ por[ch] = 0; });
+  ((res && res.lista) || []).forEach(function(p){
+    (p.itens || []).forEach(function(it){
+      if (MD_EMISSAO.indexOf(it.statusChave) === -1) return;
+      por[it.statusChave] = (por[it.statusChave] || 0) + 1;
+      total++;
+    });
+  });
+  return { total:total, por:por };
+}
+
+// Grava o número nas POSSIBILIDADES DE PEDIDO do dia da distribuição.
+// Nada é inventado: o valor que estava lá volta no aviso, para ele
+// poder desfazer digitando.
+async function mdReplicarPossibilidades(res, data){
+  var c = mdContaEmissaoDistribuida(res);
+  var r = { total:c.total, por:c.por, data:data, antes:null, ok:false, erro:'', dias:(res||{}).dias || 1 };
+  if (typeof cpCarregarDia !== 'function' || typeof cpSalvarDia !== 'function') {
+    r.erro = 'o Controle de Pedidos não está nesta tela'; return r;
+  }
+  var naTela = (typeof cpDataSel === 'function') ? cpDataSel() : '';
+  try {
+    await cpCarregarDia(data);
+    if (!_cpDia || _cpDia.data !== data) { r.erro = 'não consegui abrir o dia ' + data; return r; }
+    r.antes = +_cpDia.possibilidades || 0;
+    _cpDia.possibilidades = c.total;
+    _cpDia.atualizadoEm = new Date().toISOString();
+    _cpDia.atualizadoPor = cpQuem();
+    r.ok = await cpSalvarDia();
+    if (!r.ok) r.erro = ((_cpUltimaGravacao || {}).motivo) || 'a base recusou a gravação';
+  } catch (e) {
+    r.erro = String((e && (e.message || e.code)) || e);
+  }
+  // a tela do Controle fica como estava: se ele está vendo outro dia,
+  // não é esta gravação que vai trocar a data debaixo dele
+  try {
+    if (naTela && naTela !== data) await cpCarregarDia(naTela);
+    if (typeof cpPintarParametros === 'function') cpPintarParametros();
+    if (typeof cpRender === 'function') cpRender();
+  } catch (e2) { console.warn('mdReplicarPossibilidades/voltar:', e2); }
+  return r;
+}
+
+function mdAvisoPossib(r){
+  if (!r) return '';
+  // na ordem das colunas da tela, que é a ordem em que ele leu
+  var det = MD_STATUS.map(function(x){ return x.chave; })
+    .filter(function(ch){ return MD_EMISSAO.indexOf(ch) !== -1 && (r.por || {})[ch]; })
+    .map(function(ch){ return mdStatusNome(ch) + ' ' + cpNum(r.por[ch]); }).join(' + ');
+  if (!r.ok) {
+    return '<div style="font-size:11px;color:var(--vm);margin-top:4px">🧮 Não consegui levar as '
+      + '<strong>possibilidades de pedido</strong> para o Controle de Pedidos de '
+      + cpDataBR(r.data) + ' (' + cpEsc(r.erro || 'erro desconhecido') + '). O número seria '
+      + cpNum(r.total) + ' — dá para digitar lá na mão.</div>';
+  }
+  return '<div style="font-size:11px;color:var(--azm);margin-top:4px">🧮 <strong>'
+    + cpNum(r.total) + '</strong> foi para <strong>POSSIBILIDADES DE PEDIDO</strong> do '
+    + 'Controle de Pedidos de ' + cpDataBR(r.data)
+    + (r.antes !== null && r.antes !== r.total
+        ? ' (estava ' + cpNum(r.antes) + ')' : '')
+    + (det ? ' — ' + cpEsc(det) : '')
+    + '. Só o que foi distribuído entra; o que ficou na fila, não.'
+    + (r.dias > 1 ? ' <span style="color:var(--am)">Atenção: esta distribuição cobre '
+        + r.dias + ' dias úteis, e o número lançado é o total do período.</span>' : '')
+    + '</div>';
+}
+
 // ── O PAINEL DOS PEDIDOS ABAIXO DO TETO (05/12) ─────────────────
 // André: "preciso que vc me informe quantos itens tem nessa situação
 // para que eu consiga colocar — essa visão pode ficar na simulação da
@@ -35259,6 +35683,7 @@ async function mdSimAplicar(){
   };
   mdRender();
   var _okGrav = await mdSalvarDia();
+  var _poss = await mdReplicarPossibilidades(res, _mdDist.data);
   await mdrRegistrarLotes(prep.itensReap, mdDataSel(), mdrDataLoteDaTela());
   if (_mr) mdrRenderResumo(_mr);
   _mdSim.aplicado = true;
@@ -35266,7 +35691,8 @@ async function mdSimAplicar(){
     + 'simulação: ' + cpNum(res.distribuidos) + ' itens entre '
     + res.lista.filter(function(p){ return p.n; }).length + ' comprador(es)'
     + (nMov ? ' · ' + nMov + ' remanejamento(s) seu(s)' : '')
-    + ' · ' + cpNum(res.fila.length) + ' na fila.</span>' + mdAvisoGravacao(_okGrav);
+    + ' · ' + cpNum(res.fila.length) + ' na fila.</span>'
+    + mdAvisoPossib(_poss) + mdAvisoGravacao(_okGrav);
   mdSimRender(_okGrav ? '✓ Gravado. O que está nesta tela é a distribuição do dia.'
                       : '⚠ A gravação falhou — veja o recado acima.');
 }
@@ -35514,6 +35940,8 @@ async function mdDistribuir(){
   };
   mdRender();
   var _okGrav2 = await mdSalvarDia();
+  // as possibilidades de pedido do dia saem daqui, automaticamente
+  var _poss = await mdReplicarPossibilidades(res, _mdDist.data);
   // o lote só passa a contar como "já rodou" depois de distribuído
   await mdrRegistrarLotes(itensReap, mdDataSel(), mdrDataLoteDaTela());
   if (temReap) mdrRenderResumo(_mdrBase);
@@ -35526,6 +35954,7 @@ async function mdDistribuir(){
     + (res.semAtividade.length ? ' · ' + cpNum(res.semAtividade.length) + ' sem ninguém na atividade' : '')
     + '.</span>'
     + mdPainelBaixo(res)
+    + mdAvisoPossib(_poss)
     + mdAvisoSemAtividade(res)
     + mdAvisoDiasCurtos(res)
     + mdAvisoMantidos(res)
@@ -35980,6 +36409,7 @@ async function mdSalvarCfg(){
       // aconteceu cinco vezes neste projeto com campo novo
       limitePrio: (_mdCfg.limitePrio === undefined || _mdCfg.limitePrio === null)
                     ? MD_LIMITE_PRIO : +_mdCfg.limitePrio,
+      fastResp: String(_mdCfg.fastResp || MD_TXT_FAST_PADRAO),
       atualizadoEm:new Date().toISOString(), atualizadoPor:cpQuem()
     });
     return true;
@@ -36003,7 +36433,8 @@ async function mdCarregarCfg(){
                  dataDist:d.dataDist||'',
                  cotaDia:+d.cotaDia||0, cotaSemana:+d.cotaSemana||0, dias:+d.dias||5,
                  limitePrio:(d.limitePrio === undefined || d.limitePrio === null)
-                              ? MD_LIMITE_PRIO : +d.limitePrio };
+                              ? MD_LIMITE_PRIO : +d.limitePrio,
+                 fastResp:d.fastResp || MD_TXT_FAST_PADRAO };
     }
   } catch (e) { console.warn('mdCarregarCfg:', e); }
 }
