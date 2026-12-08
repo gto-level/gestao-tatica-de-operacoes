@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '08/12 10:15';
+var GTO_BUILD = '08/12 11:40';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -35112,6 +35112,55 @@ function mdSimColDe(status){
 }
 var _mdSim = null;
 
+// ── O QUE JÁ VINHA DE ANTES (08/12) ─────────────────────────────
+//
+// André: "quando eu estava tirando itens ou colocando itens em outro
+// comprador, ele estava tirando itens já distribuídos (ontem) e
+// deixando itens novos para o mesmo comprador. Eu queria, ao fazer
+// essa redistribuição, começar a tirar itens de HOJE, para depois
+// tirar item já distribuído. João de ontem tinha 20 e mais 5 de hoje
+// (total 25); eu quero deixar o João com 20 — tirando os 5 de hoje."
+//
+// A simulação já tentava isso pela marca `mantido`, que só existe
+// quando a distribuição de hoje reconheceu o dono anterior. Quando o
+// índice de donos não alcança o item, o de ontem virava "novo" e saía
+// na frente. Agora a pergunta é respondida pelas distribuições
+// GRAVADAS: se a RC já saiu num dia anterior, ela é de antes, ponto.
+var _mdSimHist = null;      // { 'rc|seq': primeira data } antes de hoje
+
+async function mdSimCarregarOntem(){
+  _mdSimHist = {};
+  try {
+    if (typeof mdxCarregarHistorico !== 'function') return;
+    await mdxCarregarHistorico();
+    var hoje = mdxDataDist();
+    var ix = (_mdxHist && _mdxHist.itens) || {};
+    Object.keys(ix).forEach(function(k){
+      if ((ix[k].desde || '') < hoje) _mdSimHist[k] = ix[k].desde;
+    });
+  } catch (e) { console.warn('mdSimCarregarOntem:', e); }
+}
+
+function mdSimDeOntem(it){
+  if (!it) return false;
+  if (it.mantido) return true;
+  if (!_mdSimHist) return false;
+  return !!_mdSimHist[String(it.rc || '').trim() + '|' + String(it.seq || '').trim()];
+}
+
+// a classe do pacote para o botão −: o que eu mesmo movi sai primeiro,
+// depois o que é só de hoje, depois o misto, e por último o que já era
+// da pessoa de antes
+function mdSimClasseTirar(b){
+  if (b.__mov) return 0;
+  var hoje = false, ontem = false;
+  (b.itens || []).forEach(function(i){
+    if (mdSimDeOntem(i)) ontem = true; else hoje = true; });
+  if (hoje && !ontem) return 1;
+  if (hoje && ontem)  return 2;
+  return 3;
+}
+
 // A unidade do remanejamento é a OPORTUNIDADE, não o item solto: ela
 // não se divide em lugar nenhum do módulo, e dividir só aqui faria a
 // simulação prometer uma distribuição que o resto não sabe executar.
@@ -35158,7 +35207,12 @@ function mdSimPartir(b, col, qtd){
   MD_SIM_COLS.forEach(function(c){ if (c.k === col) sts = c.st; });
   var daCol = (b.itens || []).filter(function(it){
     return sts.indexOf(it.statusChave) !== -1; })
-    .sort(function(x, y){ return (x.sla || 0) - (y.sla || 0); });
+    .sort(function(x, y){
+      // 08/12 — dentro da oportunidade também sai primeiro o de hoje
+      var dx = mdSimDeOntem(x) ? 1 : 0, dy = mdSimDeOntem(y) ? 1 : 0;
+      if (dx !== dy) return dx - dy;
+      return (x.sla || 0) - (y.sla || 0);
+    });
   var levar = daCol.slice(0, Math.max(1, qtd));
   b.itens = (b.itens || []).filter(function(it){ return levar.indexOf(it) === -1; });
   mdSimRecalc(b);
@@ -35203,9 +35257,15 @@ function mdSimMontar(res, prep){
       }
     });
   });
-  // o que ficou na fila já nasce no bolo: é item sem dono esperando
+  // O que ficou na fila já nasce no bolo: é item sem dono esperando.
+  //
+  // 08/12 — e o que ficou SEM NINGUÉM MARCADO NA ATIVIDADE também.
+  // André: "hoje eu queria distribuir tudo o que eu tinha para
+  // distribuir e a plataforma não deixou eu colocar mais itens para os
+  // compradores." Não deixava porque esses itens nem apareciam aqui:
+  // ficavam fora da simulação, invisíveis, e o bolo mostrava zero.
   var porOp = {};
-  (res.fila || []).forEach(function(it){
+  (res.fila || []).concat(res.semAtividade || []).forEach(function(it){
     var k = it.op ? ('OP:' + it.op) : ('RC:' + it.rc + '|' + it.seq);
     var b = porOp[k];
     if (!b) {
@@ -35257,7 +35317,7 @@ function mdSimContar(){
         if (!k) return;
         var cel = linha.cols[k];
         if (b.__mov) { cel.mov++; linha.mov++; }
-        else if (it.mantido) { cel.antes++; linha.antes++; }
+        else if (mdSimDeOntem(it)) { cel.antes++; linha.antes++; }
         else { cel.novo++; linha.novo++; }
         cel.total++; linha.total++;
         if (MD_EMISSAO.indexOf(it.statusChave) !== -1) linha.emissao++;
@@ -35288,8 +35348,7 @@ function mdSimTirar(nome, col){
   // mão de alguém um item que já era dele é o último recurso
   var cand = lista.filter(function(b){ return (mdSimPacoteCols(b)[col] || 0) > 0; })
     .sort(function(a, b){
-      var pa = a.__mov ? 0 : ((a.itens || []).some(function(i){ return i.mantido; }) ? 2 : 1);
-      var pb = b.__mov ? 0 : ((b.itens || []).some(function(i){ return i.mantido; }) ? 2 : 1);
+      var pa = mdSimClasseTirar(a), pb = mdSimClasseTirar(b);
       if (pa !== pb) return pa - pb;
       if (!!a.prioOp !== !!b.prioOp) return a.prioOp ? 1 : -1;   // o urgente fica
       if (a.slaMax !== b.slaMax) return a.slaMax - b.slaMax;
@@ -35347,10 +35406,18 @@ function mdSimTirar(nome, col){
 }
 
 function mdSimPor(nome, col){
-  // o dash escolhe o item: do bolo, o mais urgente primeiro
+  // O dash escolhe o item: do bolo, o mais urgente primeiro.
+  //
+  // 08/12 — a marcação de atividade deixou de ser trava aqui. Quem
+  // está nesta tela está decidindo na mão, e barrar em silêncio é o
+  // que impedia o André de distribuir o que faltava. O item entra e a
+  // tela DIZ que a pessoa não está marcada naquela atividade.
   var cand = (_mdSim.pool || []).filter(function(b){
-    return (mdSimPacoteCols(b)[col] || 0) > 0 && mdSimPodeReceber(nome, b);
+    return (mdSimPacoteCols(b)[col] || 0) > 0;
   }).sort(function(a, b){
+    // quem já faz a atividade recebe primeiro; os outros só se faltar
+    var fa = mdSimPodeReceber(nome, a) ? 0 : 1, fb = mdSimPodeReceber(nome, b) ? 0 : 1;
+    if (fa !== fb) return fa - fb;
     if (!!a.prioOp !== !!b.prioOp) return a.prioOp ? -1 : 1;
     if (a.prazoOpMax !== b.prazoOpMax) return b.prazoOpMax - a.prazoOpMax;
     if (a.slaMax !== b.slaMax) return b.slaMax - a.slaMax;
@@ -35394,8 +35461,8 @@ function mdSimPor(nome, col){
     tira(menor); entra(menor); movidos = q2; estourou = q2 - alvo;
   }
   if (movidos) _mdSim.movimentos.push({ tipo:'pos', nome:nome, col:col, n:movidos });
-  var podia = (_mdSim.pool || []).some(function(b){
-    return (mdSimPacoteCols(b)[col] || 0) > 0; });
+  var fora = (_mdSim.atribuido[nome] || []).filter(function(b){
+    return b.__mov && !mdSimPodeReceber(nome, b); }).length;
   mdSimRender(movidos
     ? '↗ Coloquei ' + movidos + ' item(ns) em ' + nome + ' na fila '
       + mdSimNomeCol(col) + '.'
@@ -35404,10 +35471,10 @@ function mdSimPor(nome, col){
             + ' itens e ela não se divide. Para mover exatamente ' + alvo
             + ', ligue "dividir oportunidade".' : '')
       + (partiu ? ' ' + partiu + ' oportunidade(s) ficaram repartidas.' : '')
-    : (podia
-        ? '⚠ ' + nome + ' não está marcado(a) em todas as atividades dessas '
-          + 'oportunidades — marque na tabela de atividades para poder receber.'
-        : 'O bolo não tem item de ' + mdSimNomeCol(col) + '. Tire de alguém primeiro.'));
+      + (fora ? ' ⚠ ' + fora + ' oportunidade(s) têm atividade que ' + nome
+                + ' não está marcado(a) para fazer — o item vai assim mesmo, '
+                + 'marcado como fora da atividade.' : '')
+    : 'O bolo não tem item de ' + mdSimNomeCol(col) + '. Tire de alguém primeiro.');
 }
 
 function mdSimNomeCol(k){
@@ -35465,7 +35532,8 @@ function mdSimHTML(recado){
     + '<div class="al al-b" style="font-size:11.5px">ℹ Enquanto você mexe aqui '
     + '<strong>nada é gravado</strong>. Use o <strong>−</strong> para tirar itens de alguém '
     + '(eles vão para os cards do bolo, em cima) e o <strong>+</strong> para dar esses itens '
-    + 'a outra pessoa. Quem escolhe <em>qual</em> item é o dash: ao tirar sai o menos urgente, '
+    + 'a outra pessoa. Quem escolhe <em>qual</em> item é o dash: ao tirar sai primeiro o que '
+    + '<strong>entrou hoje</strong> e só depois o que a pessoa já tinha de dias anteriores; '
     + 'ao colocar entra o mais urgente. Só o botão <strong>Aplicar</strong> grava.</div>';
 
   // 05/12 — o card dos pedidos até o teto de valor, em cima: é o
@@ -35490,7 +35558,8 @@ function mdSimHTML(recado){
   h += '<div style="font-size:10.5px;color:var(--tx2);margin-top:.45rem">'
     + (totalPool
         ? '<strong style="color:var(--am)">' + cpNum(totalPool) + '</strong> item(ns) sem dono '
-          + '— eles ficam de fora se você aplicar assim.'
+          + '— o que ficou na fila e o que não tem ninguém marcado na atividade. Eles ficam '
+          + 'de fora se você aplicar assim.'
         : 'Nada no bolo: tudo que entrou na conta está com alguém.')
     + '</div>';
 
@@ -35545,7 +35614,7 @@ function mdSimHTML(recado){
     MD_SIM_COLS.forEach(function(c){
       var cel = l.cols[c.k];
       var podePor = (_mdSim.pool || []).some(function(b){
-        return (mdSimPacoteCols(b)[c.k] || 0) > 0 && mdSimPodeReceber(n, b); });
+        return (mdSimPacoteCols(b)[c.k] || 0) > 0; });
       h += mdSimCelula(n, c.k, cel, cel.total > 0, podePor);
       tot.cols[c.k].antes += cel.antes; tot.cols[c.k].novo += cel.novo;
       tot.cols[c.k].mov += cel.mov;     tot.cols[c.k].total += cel.total;
@@ -35614,6 +35683,10 @@ async function mdSimular(){
   var res = mdCalcular(copia(prep.itensMapa), _mdCfg.pessoas, _mdCfg.atividades,
                        _mdCfg.cotaDia, _mdCfg.cotaSemana, _mdCfg.dias,
                        copia(prep.itensReap));
+  // quem já vinha de antes: é isso que faz o botão − tirar primeiro o
+  // que entrou hoje
+  if (st) st.innerHTML = '⏳ conferindo o que já vinha dos dias anteriores...';
+  await mdSimCarregarOntem();
   mdSimMontar(res, prep);
   if (st) st.innerHTML = '<span style="color:var(--az)">🔍 Simulação: '
     + cpNum(res.distribuidos) + ' itens entre '
@@ -35634,10 +35707,14 @@ function mdSimConsolidar(){
     p.n = 0; p.fora = 0; p.reap = 0; p.emissao = 0;
     p.tipo = { L:0, Q:0 }; p.tipoEmitir = { L:0, Q:0 };
     MD_STATUS.forEach(function(x){ p.porStatus[x.chave] = 0; });
+    var _at = mdAtvNorm((_mdCfg.atividades || {})[p.nome]);
     p.blocos.forEach(function(b){
       b.itens.forEach(function(it){
         it.pessoa = p.nome;
-        it.foraAtividade = false;
+        // 08/12 — agora dá para colocar item de atividade que a pessoa
+        // não faz; então aqui a marca é calculada de novo, em vez de
+        // ser zerada, senão a planilha sairia sem o aviso
+        it.foraAtividade = _at.indexOf(mdAtvDe(it.statusChave)) === -1;
         p.itens.push(it); p.n++;
         p.porStatus[it.statusChave] = (p.porStatus[it.statusChave] || 0) + 1;
         if (MD_EMISSAO.indexOf(it.statusChave) !== -1) p.emissao++;
@@ -35653,7 +35730,19 @@ function mdSimConsolidar(){
   (_mdSim.pool || []).forEach(function(b){
     b.itens.forEach(function(it){ it.pessoa = ''; it.dia = 0; res.fila.push(it); });
   });
+  // a lista de "caiu na mão de quem não faz" é refeita a partir do que
+  // está na tela: ele pode ter posto itens assim de propósito
   res.foraAtividade = [];
+  (res.lista || []).forEach(function(p){
+    p.fora = 0;
+    (p.itens || []).forEach(function(it){
+      if (!it.foraAtividade) return;
+      p.fora++;
+      res.foraAtividade.push({ nome:p.nome, rc:it.rc, seq:it.seq, op:it.op,
+                               status:mdStatusNome(it.statusChave) });
+    });
+  });
+  res.semAtividade = [];      // o que estava sem ninguém agora está no bolo
   res.reap = (res.lista || []).reduce(function(a, p){ return a + p.reap; }, 0);
   mdColocarNosDias(res, (res.lista || []).map(function(p){ return p.nome; }),
                    res.dias, res.cotaDia);
