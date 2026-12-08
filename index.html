@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '08/12 09:30';
+var GTO_BUILD = '08/12 10:15';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -71824,7 +71824,9 @@ var MOTIVOS_FILA = {
   requisitante:{ rotulo:'O que foi pedido ao requisitante', emoji:'👤',
                 itens:['Solicitação de nova reserva','Ajuste na RC'] },
   mdg:         { rotulo:'O que foi pedido ao MDG', emoji:'🗂',
-                itens:['Novo ZIBE (PAI)','Novo ZERS (Filho)','Ajuste ZERS (Filho)'] },
+                // 08/12 — entrou 'Ajuste ZIBE (PAI)', a pedido do André
+                itens:['Novo ZIBE (PAI)','Novo ZERS (Filho)','Ajuste ZERS (Filho)',
+                       'Ajuste ZIBE (PAI)'] },
   thiago:      { rotulo:'O que foi enviado para validação', emoji:'✔️',
                 itens:['Validação de Docs'] },
   parecerista: { rotulo:'O que foi pedido ao parecerista', emoji:'📝',
