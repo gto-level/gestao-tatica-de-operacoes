@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '08/12 11:40';
+var GTO_BUILD = '08/12 14:05';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -3454,6 +3454,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--azm);box
             </div></div>
             <div id="md-status" style="margin-top:.7rem;font-size:12px"></div>
             <div id="md-texto-equipe"></div>
+            <div id="md-zerar-patec"></div>
             <div id="md-simulacao"></div>
             <div id="md-resumo"></div>
             <div style="display:flex;gap:8px;margin-top:.9rem;flex-wrap:wrap">
@@ -3461,6 +3462,8 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--azm);box
               <button class="btn btn-s" onclick="mdSimular()">🔍 Simulação da distribuição</button>
               <button class="btn btn-s" onclick="mdxExportarComContatos()">⬇ Exportar MAPA distribuído</button>
               <button class="btn btn-s" onclick="mdTextoEquipeAbrir()">📣 Recado para a equipe</button>
+              <button class="btn btn-s" onclick="apZerarAbrir()"
+                style="border-color:var(--vm);color:var(--vm)">🔄 Zerar Abrir PATEC</button>
               <button class="btn btn-s" onclick="mdApagarDia()"
                 style="border-color:var(--vm);color:var(--vm)">🗑 Apagar a distribuição deste dia</button>
             </div>
@@ -30626,6 +30629,57 @@ async function monCarregarConversao(){
   } catch (e) { console.warn('monCarregarConversao:', e); }
 }
 
+// ══ ZERAR A DISTRIBUIÇÃO DE ABRIR PATEC (08/12) ══════════════════
+//
+// André: "os itens de PATEC eu gostaria de criar um botão para zerar e
+// começar uma nova distribuição (apenas para os itens de abertura de
+// PATEC). Ou seja, os itens que já estão distribuídos e não foram
+// feitos: zerar, deixar como se nunca ninguém tivesse sido tratado, e
+// começar uma nova distribuição."
+//
+// NADA É APAGADO. O que fica gravado é um CORTE com data e hora: a
+// partir dele, tudo que foi distribuído ANTES deixa de contar para as
+// duas filas de Abrir PATEC — no Controle de abertura de PATEC, na
+// pendência da exportação e na trava que segura o item com o dono.
+// As distribuições antigas continuam no banco, inteiras, e um corte
+// pode ser desfeito.
+var AP_ZERO_DOC = 'abrir_patec_zerado';
+var _apZero = { em:'', por:'', dia:'', rcs:0, porComprador:{}, hist:[], carregado:false };
+
+async function apZeroCarregar(forcar){
+  if (_apZero.carregado && !forcar) return _apZero;
+  try {
+    var db = getDB();
+    if (!db) { _apZero.carregado = true; return _apZero; }
+    var d = await db.collection('config').doc(AP_ZERO_DOC).get();
+    if (d && d.exists) {
+      var D = d.data() || {};
+      _apZero = { em:D.em || '', por:D.por || '', dia:D.dia || '',
+                  rcs:+D.rcs || 0, porComprador:D.porComprador || {},
+                  hist:D.hist || [], carregado:true };
+    } else { _apZero.carregado = true; }
+  } catch (e) { console.warn('apZeroCarregar:', e); _apZero.carregado = true; }
+  return _apZero;
+}
+
+// A distribuição ds (data + geradoEm) conta para Abrir PATEC?
+// Comparação por timestamp quando a distribuição tem um; senão, pelo
+// dia — uma distribuição do mesmo dia do corte, sem carimbo de hora,
+// é tratada como anterior (é o que ele quer zerar).
+function apZeroVale(ds){
+  if (!_apZero || !_apZero.em) return true;
+  var g = (ds && ds.geradoEm) || '';
+  if (g) return g >= _apZero.em;
+  var dia = (ds && ds.data) || '';
+  return !!dia && dia > (_apZero.dia || '');
+}
+// o mesmo, para um dono vindo do índice (só a data)
+function apZeroValeData(data){
+  if (!_apZero || !_apZero.em) return true;
+  return !!data && data > (_apZero.dia || '');
+}
+function apZeroEhPatec(ch){ return CTRL_PATEC.indexOf(ch) !== -1; }
+
 // ── o combinado da distribuição no período ────────────────────────
 // Varre as distribuições do período e pergunta, item por item, se já
 // foi feito e se ainda está no prazo combinado daquela atividade.
@@ -30647,11 +30701,13 @@ async function monCombinadoDe(ini, fim){
       var d = doc.data() || {};
       var dt = d.data || doc.id;
       if (dt < m.inicio || dt > m.fim) return;
-      dists.push({ data:dt, lista:(d.distribuicao || []).map(function(p){
-        return { nome:p.nome, itens:p.itens || [] }; }) });
+      dists.push({ data:dt, geradoEm:d.geradoEm || '',
+        lista:(d.distribuicao || []).map(function(p){
+          return { nome:p.nome, itens:p.itens || [] }; }) });
     });
     var d1 = await db.collection('config').doc('governanca_negociacao').get();
     if (d1 && d1.exists) _gpNeg = (d1.data() || {}).itens || {};
+    await apZeroCarregar();
   } catch (e) { console.warn('monMontarCombinado:', e); }
   dists.sort(function(a, b){ return a.data < b.data ? -1 : 1; });
 
@@ -30667,6 +30723,8 @@ async function monCombinadoDe(ini, fim){
         if (cpEstaFora(p.nome)) return;
         (p.itens || []).forEach(function(i){
           if (chaves.indexOf(i.statusChave) === -1) return;
+          // zerado: o que foi distribuído antes do corte não conta mais
+          if (apZeroEhPatec(i.statusChave) && !apZeroVale(ds)) return;
           var cota = mdCotaAtv(i.statusChave);
           var prazo = gpMaisDiasUteis(ds.data, cota.dias);
           var feito = !!feitoDe(i);
@@ -33431,7 +33489,11 @@ function mdCalcular(itens, pessoas, atividades, cotaDia, cotaSemana, dias, itens
     var cont = {}, melhor = '', q = 0;
     (b.itens || []).forEach(function(it){
       if (MD_TRAVA_FILAS.indexOf(it.statusChave) === -1) return;
-      var d = gpDonoDe(String(it.rc || '') + '|' + String(it.seq || ''));
+      var o = (typeof gpDonoInfo === 'function')
+                ? gpDonoInfo(String(it.rc || '') + '|' + String(it.seq || '')) : null;
+      // zerado: dono de antes do corte não segura mais o item
+      if (o && apZeroEhPatec(it.statusChave) && !apZeroValeData(o.d || '')) return;
+      var d = (o && o.n) || '';
       if (!d) return;
       cont[d] = (cont[d] || 0) + 1;
       if (cont[d] > q) { q = cont[d]; melhor = d; }
@@ -33929,9 +33991,11 @@ async function mdxCarregarHistorico(){
     var fim = mdxDataDist(), docs = [];
     snap.forEach(function(doc){
       var d = doc.data() || {};
-      docs.push({ data:d.data || doc.id, lista:d.distribuicao || [] });
+      docs.push({ data:d.data || doc.id, geradoEm:d.geradoEm || '',
+                  lista:d.distribuicao || [] });
     });
     docs.sort(function(a, b){ return a.data < b.data ? -1 : 1; });
+    await apZeroCarregar();
     var ix = {}, n = 0;
     docs.forEach(function(ds){
       if (!ds.data || ds.data > fim) return;      // nada do futuro
@@ -33940,6 +34004,9 @@ async function mdxCarregarHistorico(){
         (p.itens || []).forEach(function(i){
           var k = String(i.rc || '').trim() + '|' + String(i.seq || '').trim();
           if (k === '|') return;
+          // zerado: a RC de Abrir PATEC distribuída antes do corte volta
+          // a ser item sem dono
+          if (apZeroEhPatec(i.statusChave) && !apZeroVale(ds)) return;
           var o = ix[k];
           // o primeiro dia fica (é desde quando arrasta); o comprador é
           // o da distribuição mais recente
@@ -33964,6 +34031,8 @@ function _mdxDonoDoDash(i){
       var o = gpDonoInfo(k);
       if (o && o.n) { nome = o.n; desde = o.d || ''; }
     }
+    // zerado: nas filas de Abrir PATEC, dono de antes do corte não vale
+    if (nome && apZeroEhPatec(i.statusChave) && !apZeroValeData(desde)) return null;
     if (!nome) return null;
     if (typeof cpEstaFora === 'function' && cpEstaFora(nome)) return null;
     var dias = 0;
@@ -34784,6 +34853,143 @@ function mdTextoEquipeTxt(html){
     .replace(/<li[^>]*>/gi, '• ').replace(/<\/li>/gi, '\n')
     .replace(/<\/ul>/gi, '</ul>\n');
   return (d.textContent || '').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+// ── ZERAR ABRIR PATEC: a tela ──────────────────────────────────
+// Nada é gravado sem ele ver o que vai acontecer: primeiro a prévia,
+// com quantas RCs estão em aberto e com quem, e só então o botão que
+// confirma.
+var _apZerAberto = false;
+
+async function apZerarAbrir(){
+  var box = document.getElementById('md-zerar-patec');
+  if (!box) return;
+  if (_apZerAberto) { _apZerAberto = false; box.innerHTML = ''; return; }
+  _apZerAberto = true;
+  box.innerHTML = '<div class="al al-b" style="margin-top:.8rem;font-size:12px">'
+    + '⏳ conferindo o que está distribuído em Abrir PATEC...</div>';
+  await apZeroCarregar(true);
+  var fim = mdxDataDist();
+  var d = new Date(fim + 'T12:00:00');
+  d.setDate(d.getDate() - 180);
+  var ini = d.toISOString().slice(0, 10);
+  var c = null;
+  try { c = await monCombinadoDe(ini, fim); } catch (e) { console.warn('zerar:', e); }
+  if (!c) {
+    box.innerHTML = '<div class="al al-v" style="margin-top:.8rem;font-size:12px">'
+      + '✗ Não consegui ler as distribuições para montar a prévia. '
+      + 'Sem isso não zero nada.</div>';
+    return;
+  }
+  var abertos = ((c.patec && c.patec.itens) || []).filter(function(i){ return !i.feito; });
+  var porQuem = {}, rcs = {};
+  abertos.forEach(function(i){
+    porQuem[i.nome] = (porQuem[i.nome] || 0) + 1;
+    rcs[String(i.rc).trim() + '|' + String(i.seq).trim()] = 1;
+  });
+  var nomes = Object.keys(porQuem).sort(function(a, b){ return porQuem[b] - porQuem[a]; });
+  var nRcs = Object.keys(rcs).length;
+  window.__apZerPrevia = { n:abertos.length, rcs:nRcs, porQuem:porQuem,
+                           dia:fim, feitos:((c.patec && c.patec.total) || {}).feito || 0,
+                           recebido:((c.patec && c.patec.total) || {}).recebido || 0 };
+  box.innerHTML = '<div class="cd" style="border-top:3px solid var(--vm);margin-top:.9rem">'
+    + '<div class="cd-t" style="justify-content:space-between">'
+    +   '<span>🔄 Zerar a distribuição de Abrir PATEC</span>'
+    +   '<button class="btn btn-s" onclick="apZerarAbrir()">✕ Fechar</button></div>'
+    + '<div style="font-size:12px;line-height:1.75;color:var(--tx)">'
+    +   'Vale só para as duas filas de <strong>Abrir PATEC</strong> (idêntico não e grupo de '
+    +   'mercadoria obrigatório). O que já foi distribuído e <strong>ainda está em aberto</strong> '
+    +   'perde o dono e volta para o rateio na próxima distribuição; o Controle de abertura de '
+    +   'PATEC recomeça do zero e passa a contar só da distribuição nova.'
+    +   '<br><strong>Nada é apagado:</strong> as distribuições antigas continuam gravadas, só '
+    +   'param de ser contadas — e dá para desfazer.'
+    + '</div>'
+    + '<div style="margin-top:.7rem;border:1.5px solid var(--brd);border-radius:10px;'
+    +   'padding:.7rem .9rem;background:var(--bg2);font-size:12px;line-height:1.8">'
+    +   '<strong style="font-size:14px">' + cpNum(nRcs) + '</strong> RC(s) em aberto vão ser '
+    +   'soltas'
+    +   (nomes.length ? ' — hoje estão com: '
+        + cpEsc(nomes.map(function(n){ return n + ' (' + porQuem[n] + ')'; }).join(' · '))
+        : ' — ninguém tem item em aberto agora')
+    +   '.<br>O Controle de abertura de PATEC vai de <strong>'
+    +   cpNum(window.__apZerPrevia.recebido) + ' distribuídos / '
+    +   cpNum(window.__apZerPrevia.feitos) + ' concluídos</strong> para <strong>0 / 0</strong>.'
+    + '</div>'
+    + (_apZero.em
+        ? '<div style="font-size:11.5px;color:var(--tx2);margin-top:.5rem">⏱ Último corte: '
+          + cpDataBR((_apZero.dia || '')) + ' por ' + cpEsc(_apZero.por || '—')
+          + ' (' + cpNum(_apZero.rcs) + ' RCs soltas).</div>' : '')
+    + '<div style="display:flex;gap:8px;margin-top:.8rem;flex-wrap:wrap">'
+    +   '<button class="btn btn-p" style="background:var(--vm);border-color:var(--vm)" '
+    +     'onclick="apZerarConfirmar()">🔄 Zerar agora e começar do zero</button>'
+    +   (_apZero.em ? '<button class="btn btn-s" onclick="apZerarDesfazer()">↺ Desfazer o '
+        + 'último corte</button>' : '')
+    + '</div>'
+    + '<div id="md-zerar-status" style="font-size:11.5px;margin-top:.6rem"></div>'
+    + '</div>';
+}
+
+async function apZerarConfirmar(){
+  var st = document.getElementById('md-zerar-status');
+  var pv = window.__apZerPrevia || { n:0, rcs:0, porQuem:{}, dia:mdxDataDist() };
+  if (!confirm('Zerar a distribuição de Abrir PATEC?\n\n'
+      + pv.rcs + ' RC(s) em aberto perdem o dono e o Controle recomeça do zero.\n'
+      + 'As distribuições antigas continuam gravadas e dá para desfazer.')) return;
+  if (st) st.innerHTML = '⏳ gravando o corte...';
+  try {
+    var db = getDB();
+    if (!db) { if (st) st.innerHTML = '<span style="color:var(--vm)">✗ sem conexão com a '
+      + 'base: nada foi zerado.</span>'; return; }
+    var novo = { em:new Date().toISOString(), por:cpQuem(), dia:pv.dia || mdxDataDist(),
+                 rcs:+pv.rcs || 0, porComprador:pv.porQuem || {} };
+    var hist = (_apZero.hist || []).slice(0, 19);
+    if (_apZero.em) hist.unshift({ em:_apZero.em, por:_apZero.por, dia:_apZero.dia,
+                                   rcs:_apZero.rcs });
+    await db.collection('config').doc(AP_ZERO_DOC).set({
+      em:novo.em, por:novo.por, dia:novo.dia, rcs:novo.rcs,
+      porComprador:novo.porComprador, hist:hist,
+      atualizadoEm:new Date().toISOString(), atualizadoPor:cpQuem()
+    });
+    _apZero = { em:novo.em, por:novo.por, dia:novo.dia, rcs:novo.rcs,
+                porComprador:novo.porComprador, hist:hist, carregado:true };
+    _mdxHist = null;     // o histórico da exportação é refeito com o corte
+    if (st) st.innerHTML = '<span style="color:var(--vd)">✓ Zerado: ' + cpNum(novo.rcs)
+      + ' RC(s) de Abrir PATEC estão livres. Faça a distribuição de novo — elas entram no '
+      + 'rateio como item novo.</span>';
+    try { if (typeof monMontarCombinado === 'function') await monMontarCombinado(); } catch (e) {}
+    try { if (typeof gvRender === 'function') gvRender(); } catch (e) {}
+  } catch (e) {
+    if (st) st.innerHTML = '<span style="color:var(--vm)">✗ Não consegui gravar o corte ('
+      + cpEsc(String((e && (e.message || e.code)) || e)) + '). Nada foi zerado.</span>';
+  }
+}
+
+async function apZerarDesfazer(){
+  var st = document.getElementById('md-zerar-status');
+  if (!_apZero.em) return;
+  if (!confirm('Desfazer o último corte? O Controle de abertura de PATEC volta a contar '
+      + 'as distribuições anteriores, e os itens voltam para quem os tinha.')) return;
+  if (st) st.innerHTML = '⏳ desfazendo...';
+  try {
+    var db = getDB(); if (!db) return;
+    var hist = (_apZero.hist || []).slice();
+    var ant = hist.shift() || null;
+    await db.collection('config').doc(AP_ZERO_DOC).set({
+      em:(ant && ant.em) || '', por:(ant && ant.por) || '', dia:(ant && ant.dia) || '',
+      rcs:(ant && ant.rcs) || 0, porComprador:{}, hist:hist,
+      atualizadoEm:new Date().toISOString(), atualizadoPor:cpQuem()
+    });
+    _apZero = { em:(ant && ant.em) || '', por:(ant && ant.por) || '',
+                dia:(ant && ant.dia) || '', rcs:(ant && ant.rcs) || 0,
+                porComprador:{}, hist:hist, carregado:true };
+    _mdxHist = null;
+    if (st) st.innerHTML = '<span style="color:var(--vd)">✓ Corte desfeito'
+      + (ant ? ' — voltou a valer o corte de ' + cpDataBR(ant.dia || '') : '') + '.</span>';
+    try { if (typeof monMontarCombinado === 'function') await monMontarCombinado(); } catch (e) {}
+  } catch (e) {
+    if (st) st.innerHTML = '<span style="color:var(--vm)">✗ Não consegui desfazer ('
+      + cpEsc(String((e && (e.message || e.code)) || e)) + ').</span>';
+  }
 }
 
 // ── o card na tela ─────────────────────────────────────────────
