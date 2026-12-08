@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '05/12 15:20';
+var GTO_BUILD = '08/12 09:30';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -24991,7 +24991,8 @@ function rjLinhasItens(itens){
 // motivo é condição da conclusão: sem justificativa escrita, o campo
 // de conclusão fica travado — foi o que o André pediu.
 // 11/11: PATEC saiu e Status B entrou, a pedido do André.
-var RJ_CONCLUSOES = ['Ajustado', 'Republicado', 'Devolvido', 'Status B'];
+// 08/12: entrou "Pedido INEX/FAST", também a pedido dele.
+var RJ_CONCLUSOES = ['Ajustado', 'Republicado', 'Devolvido', 'Status B', 'Pedido INEX/FAST'];
 var _rjTrat = { itens:{}, atualizadoEm:'', atualizadoPor:'', carregado:false };
 
 // A chave era pedido|RC|item. Desde 12/11 é o PEDIDO: a linha é o
