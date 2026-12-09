@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '10/12 11:20';
+var GTO_BUILD = '10/12 13:10';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -31273,6 +31273,11 @@ function rpdRender(recado, erro){
         'var(--am)', 'pend')
     + card('REJEITADO RODRIGO', cpNum(a.por[RPD_ST.rej]), pct(a.por[RPD_ST.rej]),
         'var(--vm)', 'rej')
+    // 10/12 — o card de consulta fica aqui, com os outros: é por ele
+    // que se abre a tabela em que o comprador responde
+    + card('ITENS A CONSULTAR', cpNum(a.cat.consultar),
+        a.semAcomp ? cpNum(a.semAcomp) + ' sem resposta ainda' : 'todos respondidos',
+        a.cat.consultar ? 'var(--am)' : 'var(--vd)', 'consultar')
     + '</div>'
     + (a.semStatus
         ? '<div style="font-size:11px;color:var(--tx2);margin-top:.5rem">ℹ ' + cpNum(a.semStatus)
@@ -31280,17 +31285,12 @@ function rpdRender(recado, erro){
         : '')
     + '</div>';
 
-  // o detalhe do GC LEVEL
-  h += '<div class="cd" style="border-top:3px solid var(--vd)">'
-    + '<div class="cd-t">✅ APROVADOS · GC LEVEL — ' + cpNum(a.por[RPD_ST.ap]) + ' item(ns)</div>'
-    + '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:.75rem">'
-    + card('APTOS A SEGUIR PARA REAP', cpNum(a.cat.apto),
-        'grupo comprador da Level', 'var(--vd)', 'apto')
-    + card('NÃO APTOS', cpNum(a.cat.naoapto), 'INEX e FAST', 'var(--vm)', 'naoapto')
-    + card('ITENS A CONSULTAR', cpNum(a.cat.consultar),
-        a.semAcomp ? cpNum(a.semAcomp) + ' sem resposta ainda' : 'todos respondidos',
-        a.cat.consultar ? 'var(--am)' : 'var(--vd)', 'consultar')
-    + '</div></div>';
+  // 10/12 — a faixa "APROVADOS · GC LEVEL", com os três cards de
+  // apto / não apto / a consultar, saiu a pedido dele: na primeira
+  // análise a separação não é usada. A classificação continua inteira
+  // por baixo — a tabela de itens a consultar, a coluna da planilha
+  // exportada e os filtros 'apto', 'naoapto' e 'consultar' da lista
+  // seguem funcionando.
 
   box.innerHTML = h;
   rpdRenderLista(a);
@@ -31348,7 +31348,11 @@ var RPD_LISTA_MAX = 400;
 function rpdRenderLista(a){
   var box = document.getElementById('rpd-lista');
   if (!box) return;
-  if (!_rpdFiltro || !RPD_FILTROS[_rpdFiltro]) { box.innerHTML = ''; return; }
+  // o card de consulta tem tabela própria, logo abaixo, com os campos
+  // que o comprador preenche
+  if (!_rpdFiltro || !RPD_FILTROS[_rpdFiltro] || _rpdFiltro === 'consultar') {
+    box.innerHTML = ''; return;
+  }
   var cfg = RPD_FILTROS[_rpdFiltro];
   var l = rpdLinhasDoFiltro(a, _rpdFiltro);
   var corte = l.slice(0, RPD_LISTA_MAX);
@@ -31422,7 +31426,12 @@ function rpdRenderConsultar(a){
   var box = document.getElementById('rpd-consultar');
   if (!box) return;
   a = a || rpdAnalisar();
-  if (!a.ok || !a.consultar.length) { box.innerHTML = ''; return; }
+  // 10/12 — nada fixo embaixo: a tabela é do card selecionado, como o
+  // resto. André: "a planilha de baixo deve ser dos cards que estou
+  // selecionando apenas."
+  if (!a.ok || !a.consultar.length || _rpdFiltro !== 'consultar') {
+    box.innerHTML = ''; return;
+  }
   // quantos já foram concluídos e para onde foram
   var nApto = 0, nNao = 0;
   a.consultar.forEach(function(l){
