@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '08/12 14:05';
+var GTO_BUILD = '09/12 16:30';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -3212,6 +3212,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--azm);box
           <button class="stab active" id="cp-sub-btn-pedidos" onclick="cpSubTab('pedidos',this)">📦 Controle de Pedidos</button>
           <button class="stab" id="cp-sub-btn-mapa" onclick="cpSubTab('mapa',this)">🗺️ Distribuição do MAPA</button>
           <button class="stab" id="cp-sub-btn-acomp" onclick="cpSubTab('acomp',this)">✅ Acompanhamento</button>
+          <button class="stab" id="cp-sub-btn-reapd" onclick="cpSubTab('reapd',this)">♻️ Reaproveitamento · Dangelo</button>
           <!-- 14/11: as duas saíram da barra. O que elas respondem — do que
                foi distribuído, quanto já andou — está na Governança ›
                Monitoramento, com período livre em vez de um dia só. Os
@@ -3760,6 +3761,59 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--azm);box
           </div>
 
         </div><!-- /cp-sub-monitor -->
+
+        <!-- ── REAPROVEITAMENTO · DANGELO (09/12) ──────────────────
+             Duas planilhas: a da plataforma REAP (uma linha por
+             cotação de fornecedor) e a de DADOS REAP, que traz o
+             Nº de acompanhamento. A chave é RC + item, sem zeros à
+             esquerda dos dois lados. -->
+        <div id="cp-sub-reapd" style="display:none">
+
+          <div class="cd" style="border-top:3px solid var(--vd)">
+            <div class="cd-t" style="justify-content:space-between">
+              <span>♻️ Reaproveitamento · Dangelo</span>
+              <span style="display:flex;gap:8px;align-items:center">
+                <button class="btn btn-s" onclick="rpdAbrir()">↻ Atualizar</button>
+              </span>
+            </div>
+            <div style="font-size:11px;color:var(--tx2);line-height:1.8;margin-bottom:.8rem">
+              Suba as <strong>duas</strong> planilhas. A da <strong>plataforma REAP</strong> é a
+              base: uma linha por cotação de fornecedor, com a chave em <strong>RC-Item</strong>
+              (36993590-30 vira 3699359030). A de <strong>DADOS REAP</strong> traz o
+              <strong>Nº de acompanhamento</strong>, com a chave montada de RC + SEQ.
+              Linha com <strong>Status de Aprovação em branco</strong> não é considerada.
+            </div>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:.8rem">
+              <div style="border:2px dashed var(--brd);border-radius:10px;padding:1rem;cursor:pointer;background:var(--cin)"
+                onclick="document.getElementById('rpd-file-reap').click()"
+                ondragover="event.preventDefault()" ondrop="rpdDrop(event,'reap')">
+                <div style="font-size:12px;font-weight:700;color:var(--tx)">1 · Planilha da plataforma REAP</div>
+                <div style="font-size:10.5px;color:var(--tx2);margin-top:3px">
+                  Level_Relatorio_Geral_lote_NN — .csv, .xlsx ou .xlsb
+                </div>
+                <div id="rpd-st-reap" style="font-size:11px;margin-top:6px"></div>
+                <input type="file" id="rpd-file-reap" accept=".csv,.xlsx,.xls,.xlsb"
+                  style="display:none" onchange="rpdUpload(this.files[0],'reap'); this.value='';">
+              </div>
+              <div style="border:2px dashed var(--brd);border-radius:10px;padding:1rem;cursor:pointer;background:var(--cin)"
+                onclick="document.getElementById('rpd-file-dados').click()"
+                ondragover="event.preventDefault()" ondrop="rpdDrop(event,'dados')">
+                <div style="font-size:12px;font-weight:700;color:var(--tx)">2 · Planilha DADOS REAP</div>
+                <div style="font-size:10.5px;color:var(--tx2);margin-top:3px">
+                  RC · SEQ · NUMERO_ACOMPANHAMENTO — .csv, .xlsx ou .xlsb
+                </div>
+                <div id="rpd-st-dados" style="font-size:11px;margin-top:6px"></div>
+                <input type="file" id="rpd-file-dados" accept=".csv,.xlsx,.xls,.xlsb"
+                  style="display:none" onchange="rpdUpload(this.files[0],'dados'); this.value='';">
+              </div>
+            </div>
+            <div id="rpd-aviso" style="font-size:11.5px;margin-top:.7rem"></div>
+          </div>
+
+          <div id="rpd-cards"></div>
+          <div id="rpd-consultar"></div>
+
+        </div><!-- /cp-sub-reapd -->
 
 
       </div>
@@ -19857,7 +19911,7 @@ function mbRender(){
 }
 
 function cpSubTab(qual, btn){
-  ['base','pedidos','mapa','acomp','ctrlpatec','ctrlneg','statusb','rejeite','monitor']
+  ['base','pedidos','mapa','acomp','ctrlpatec','ctrlneg','statusb','rejeite','monitor','reapd']
     .forEach(function(k){
     var el = document.getElementById('cp-sub-' + k);
     if (el) el.style.display = (qual === k) ? 'block' : 'none';
@@ -19881,6 +19935,7 @@ function cpSubTab(qual, btn){
   if (qual === 'statusb')   stbAbrir();
   if (qual === 'rejeite')   rjAbrir();
   if (qual === 'monitor')   monAbrir();
+  if (qual === 'reapd')     rpdAbrir();
 }
 
 function apDataSel(){
@@ -30627,6 +30682,599 @@ async function monCarregarConversao(){
                  rejDonos:d.rejDonos || {}, arquivo:d.arquivo || '',
                  atualizadoEm:d.atualizadoEm || '' };
   } catch (e) { console.warn('monCarregarConversao:', e); }
+}
+
+// ══════════════════════════════════════════════════════════════════
+// REAPROVEITAMENTO · DANGELO (09/12)
+//
+// Duas planilhas sobem aqui:
+//   1. a da PLATAFORMA REAP — uma linha por cotação de fornecedor,
+//      chave na coluna RC-Item ("36993590-30" → 3699359030);
+//   2. a de DADOS REAP — chave montada de RC + SEQ, e é de onde vem o
+//      Nº de acompanhamento.
+//
+// A unidade do card é a LINHA de cotação (decisão do André em 09/12):
+// no lote 69 são 4.032 linhas para 392 RC-item, cada item com uma
+// única linha Aprovado. Linha com Status de Aprovação em branco não
+// entra em conta nenhuma.
+//
+// O status de cada linha:
+//   Aprovado  → APROVADOS - GC LEVEL  ou  APROVADOS - GC PETRO
+//   Pendente  → pendente fornecedor
+//   Rejeitado → rejeitado Rodrigo
+//
+// GC LEVEL é o grupo comprador que está em alguma lista da Level;
+// GC PETRO é todo o resto. Dentro da Level o item ainda se divide em
+// apto, não apto (INEX e FAST) e a consultar — e "a consultar" vence
+// quando o grupo está nas duas listas (L02 e L04), também decisão
+// dele em 09/12.
+// ══════════════════════════════════════════════════════════════════
+var RPD_COL = 'reap_dangelo';          // decisões do card de consulta
+var RPD_DOC_RESUMO = 'reap_dangelo_resumo';
+
+var RPD_APTOS = ('L02 L03 L04 L05 L06 L08 L09 L11 L12 L13 L14 L15 L16 L17 L18 L19 L20 '
+  + 'L21 L22 L23 L24 L27 L28 L29 L31 L32 L33 L34 L35 L36 L37 L38 L39 L40 L41 L43 L44 '
+  + 'L45 L46 L47 L50 L51 L52 L53 L54 L55 L56 L57').split(' ');
+var RPD_INEX = 'L07 L26 L30 L42 L49 L59 L60 XDL XUH'.split(' ');
+var RPD_FAST = ('T1I T1J T1K T1L T1M T1N T1O T1P T1Q T1R T1S T1T T1U T1V T1Y T1X T1W '
+  + 'T1F T1B T15 T18 T1D T1G T1H T19 T17 T16 T14').split(' ');
+// grupo comprador → motivo da consulta
+var RPD_CONSULTAR = { 'XGL':'PATEC', 'L02':'PMM', 'L04':'Procureon',
+  'MRO':'Grupo de entrada', 'DPV':'Grupo de entrada', 'XD3':'Grupo de entrada',
+  'XD4':'Grupo de entrada', 'XD5':'Grupo de entrada', 'XWG':'Grupo de entrada' };
+
+var RPD_ST = { ap:'APROVADOS - GC LEVEL', apP:'APROVADOS - GC PETRO',
+               pend:'pendente fornecedor', rej:'rejeitado Rodrigo' };
+
+var _rpdReap  = null;   // { linhas:[], arquivo, lote, lidoEm, cab:[] }
+var _rpdDados = null;   // { porChave:{}, arquivo, lidas, lidoEm }
+var _rpdDec   = { itens:{}, carregado:false, atualizadoEm:'', atualizadoPor:'' };
+
+// a chave: RC e item sem zeros à esquerda, colados
+function rpdZero(v){
+  var t = String(v == null ? '' : v).trim();
+  t = t.replace(/\.0+$/, '');            // 10.0 que o Excel inventa
+  t = t.replace(/[^0-9]/g, '');
+  t = t.replace(/^0+/, '');
+  return t;
+}
+function rpdChaveDe(rc, seq){
+  var a = rpdZero(rc), b = rpdZero(seq);
+  return (a && b) ? (a + b) : '';
+}
+// "36993590-30" → { rc:'36993590', seq:'30', chave:'3699359030' }
+function rpdPartirRcItem(v){
+  var t = String(v == null ? '' : v).trim();
+  var m = t.match(/^(\d+)\s*[-/|]\s*(\d+)$/);
+  if (m) return { rc:rpdZero(m[1]), seq:rpdZero(m[2]),
+                  chave:rpdChaveDe(m[1], m[2]) };
+  // sem separador: não dá para saber onde termina a RC — melhor dizer
+  // isso do que chutar
+  return { rc:'', seq:'', chave:'' };
+}
+
+function rpdGrupoCat(g){
+  var t = String(g == null ? '' : g).trim().toUpperCase();
+  if (!t) return { level:false, cat:'', motivo:'' };
+  if (RPD_CONSULTAR[t]) return { level:true, cat:'consultar', motivo:RPD_CONSULTAR[t] };
+  if (RPD_INEX.indexOf(t) !== -1) return { level:true, cat:'naoapto', motivo:'INEX' };
+  if (RPD_FAST.indexOf(t) !== -1) return { level:true, cat:'naoapto', motivo:'FAST' };
+  if (RPD_APTOS.indexOf(t) !== -1) return { level:true, cat:'apto', motivo:'' };
+  return { level:false, cat:'petro', motivo:'' };
+}
+
+// Status de Aprovação → o status do card. Em branco devolve '' e a
+// linha fica de fora, como ele pediu.
+function rpdStatusDe(v, level){
+  var t = cpNormCab(v);
+  if (!t) return '';
+  if (t.indexOf('APROVAD') === 0) return level ? RPD_ST.ap : RPD_ST.apP;
+  if (t.indexOf('PENDENT') === 0) return RPD_ST.pend;
+  if (t.indexOf('REJEITAD') === 0) return RPD_ST.rej;
+  return '';
+}
+
+// ── a leitura das duas planilhas ───────────────────────────────
+function _rpdIdx(cab, nomes){
+  var n = (cab || []).map(cpNormCab);
+  for (var i = 0; i < nomes.length; i++) {
+    var j = n.indexOf(cpNormCab(nomes[i]));
+    if (j !== -1) return j;
+  }
+  return -1;
+}
+function _rpdCabLinha(linhas){
+  for (var i = 0; i < Math.min(15, linhas.length); i++) {
+    var l = linhas[i] || [];
+    if (l.filter(function(x){ return String(x).trim(); }).length >= 4) return i;
+  }
+  return 0;
+}
+
+// as colunas da planilha da plataforma, pelo NOME do cabeçalho
+var RPD_CAMPOS = [
+  ['lote',      ['Lote']],
+  ['depto',     ['Departamento']],
+  ['rcItem',    ['RC-Item','RC Item','RCItem']],
+  ['grupo',     ['Grupo Comprador','Grupo_Comprador','GRUPO_COMPRADORES']],
+  ['centro',    ['Centro']],
+  ['material',  ['Material']],
+  ['texto',     ['Texto Breve','Texto_Breve']],
+  ['qtd',       ['Quantidade']],
+  ['precoAval', ['Preço Avaliado','Preco Avaliado']],
+  ['pedidoRef', ['Pedido Referência','Pedido Referencia']],
+  ['forn',      ['Fornecedor']],
+  ['sap',       ['Código SAP','Codigo SAP']],
+  ['cnpj',      ['CNPJ']],
+  ['precoUni',  ['Preço Unitário','Preco Unitario']],
+  ['precoTot',  ['Preço Total','Preco Total']],
+  ['resposta',  ['Resposta']],
+  ['obs',       ['Observações','Observacoes','Observação','Observacao']],
+  ['desconto',  ['Desconto']],
+  ['prazo',     ['Prazo de Entrega','Prazo Entrega']],
+  ['statusAp',  ['Status de Aprovação','Status de Aprovacao','Status Aprovação',
+                 'Status Aprovacao']],
+  ['motivoRej', ['Motivo da Rejeição','Motivo da Rejeicao']],
+  ['decididoEm',['Aprovado/Rejeitado em','Aprovado Rejeitado em']],
+  ['pedidoEmi', ['Pedido Emitido']],
+  ['icms',      ['ICMS (%)','ICMS']],
+  ['ipi',       ['IPI (%)','IPI']],
+  ['st',        ['ST']]
+];
+
+function rpdLerReap(linhas, arquivo){
+  var h = _rpdCabLinha(linhas);
+  var cab = (linhas[h] || []).map(function(x){ return String(x == null ? '' : x).trim(); });
+  var col = {}, faltam = [];
+  RPD_CAMPOS.forEach(function(c){
+    col[c[0]] = _rpdIdx(cab, c[1]);
+    if (col[c[0]] === -1 && ['rcItem','grupo','statusAp'].indexOf(c[0]) !== -1)
+      faltam.push(c[1][0]);
+  });
+  var out = { linhas:[], arquivo:arquivo || '', cab:cab, lidas:0, semStatus:0,
+              semChave:0, faltam:faltam, lotes:{} };
+  if (faltam.length) return out;
+  for (var i = h + 1; i < linhas.length; i++) {
+    var l = linhas[i] || [];
+    if (!l.filter(function(x){ return String(x).trim(); }).length) continue;
+    out.lidas++;
+    var o = {};
+    RPD_CAMPOS.forEach(function(c){
+      o[c[0]] = col[c[0]] === -1 ? '' : String(l[col[c[0]]] == null ? '' : l[col[c[0]]]).trim();
+    });
+    var p = rpdPartirRcItem(o.rcItem);
+    o.rc = p.rc; o.seq = p.seq; o.chave = p.chave;
+    if (!o.chave) out.semChave++;
+    var g = rpdGrupoCat(o.grupo);
+    o.level = g.level; o.cat = g.cat; o.motivo = g.motivo;
+    o.status = rpdStatusDe(o.statusAp, g.level);
+    if (!o.status) { out.semStatus++; continue; }     // em branco não conta
+    if (o.lote) out.lotes[o.lote] = (out.lotes[o.lote] || 0) + 1;
+    out.linhas.push(o);
+  }
+  out.lote = Object.keys(out.lotes).sort(function(a, b){
+    return out.lotes[b] - out.lotes[a]; })[0] || '';
+  out.lidoEm = new Date().toISOString();
+  return out;
+}
+
+function rpdLerDados(linhas, arquivo){
+  var h = _rpdCabLinha(linhas);
+  var cab = (linhas[h] || []).map(function(x){ return String(x == null ? '' : x).trim(); });
+  var iRc  = _rpdIdx(cab, ['RC']);
+  var iSeq = _rpdIdx(cab, ['SEQ','ITEM','ITEM_RC']);
+  var iAc  = _rpdIdx(cab, ['NUMERO_ACOMPANHAMENTO','N_ACOMPANHAMENTO','ACOMPANHAMENTO']);
+  var iGr  = _rpdIdx(cab, ['GRUPO_COMPRADORES','GRUPO_COMPRADOR','Grupo Comprador']);
+  var out = { porChave:{}, arquivo:arquivo || '', lidas:0, comAcomp:0, cab:cab,
+              faltam:[] };
+  if (iRc === -1) out.faltam.push('RC');
+  if (iSeq === -1) out.faltam.push('SEQ');
+  if (out.faltam.length) return out;
+  for (var i = h + 1; i < linhas.length; i++) {
+    var l = linhas[i] || [];
+    if (!l.filter(function(x){ return String(x).trim(); }).length) continue;
+    var k = rpdChaveDe(l[iRc], l[iSeq]);
+    if (!k) continue;
+    out.lidas++;
+    var ac = iAc === -1 ? '' : String(l[iAc] == null ? '' : l[iAc]).trim();
+    if (ac === '.' || ac === '-') ac = '';
+    var o = out.porChave[k];
+    // a mesma chave repete na planilha dele; vale a primeira que traz
+    // acompanhamento, para não perder a informação
+    if (!o) { out.porChave[k] = { acomp:ac,
+                grupo: iGr === -1 ? '' : String(l[iGr] == null ? '' : l[iGr]).trim() }; }
+    else if (!o.acomp && ac) o.acomp = ac;
+    if (ac) out.comAcomp++;
+  }
+  out.lidoEm = new Date().toISOString();
+  return out;
+}
+
+// ── a análise ──────────────────────────────────────────────────
+// Tudo que a tela mostra sai daqui, uma vez só: a mesma conta para os
+// cards, para o botão de copiar e para a planilha exportada.
+function rpdAnalisar(){
+  var base = _rpdReap;
+  var o = { ok:!!(base && base.linhas.length), total:0,
+            por:{}, cat:{ apto:0, naoapto:0, consultar:0 },
+            catItens:{ apto:0, naoapto:0, consultar:0 },
+            itens:{}, consultar:[], semAcomp:0, linhas:[],
+            semChave:(base && base.semChave) || 0,
+            semStatus:(base && base.semStatus) || 0 };
+  [RPD_ST.ap, RPD_ST.apP, RPD_ST.pend, RPD_ST.rej].forEach(function(k){ o.por[k] = 0; });
+  if (!o.ok) return o;
+  var dados = (_rpdDados && _rpdDados.porChave) || {};
+  var dec = (_rpdDec && _rpdDec.itens) || {};
+  base.linhas.forEach(function(l){
+    var d = dados[l.chave] || null;
+    var de = dec[l.chave] || null;
+    // o acompanhamento do dash manda sobre o da planilha
+    l.acompBase = d ? (d.acomp || '') : '';
+    l.acompDash = (de && de.acomp) || '';
+    l.acomp = l.acompDash || l.acompBase;
+    l.conclusao = (de && de.conclusao) || '';
+    // o que foi marcado como apto no card de consulta vira apto
+    l.catFinal = l.cat;
+    if (l.cat === 'consultar' && l.conclusao === 'apto') l.catFinal = 'apto';
+    else if (l.cat === 'consultar' && l.conclusao === 'naoapto') l.catFinal = 'naoapto';
+    o.total++;
+    o.por[l.status] = (o.por[l.status] || 0) + 1;
+    if (l.status === RPD_ST.ap) {
+      o.cat[l.catFinal] = (o.cat[l.catFinal] || 0) + 1;
+      if (!o.itens[l.chave]) {
+        o.itens[l.chave] = l;
+        o.catItens[l.catFinal] = (o.catItens[l.catFinal] || 0) + 1;
+        if (l.catFinal === 'consultar' || l.cat === 'consultar') {
+          o.consultar.push(l);
+          if (!l.acomp && l.conclusao !== 'naoapto') o.semAcomp++;
+        }
+      }
+    }
+    o.linhas.push(l);
+  });
+  o.consultar.sort(function(a, b){
+    if (a.motivo !== b.motivo) return String(a.motivo).localeCompare(String(b.motivo));
+    return String(a.rc).localeCompare(String(b.rc));
+  });
+  return o;
+}
+
+// ── a persistência: só as decisões do comprador ────────────────
+async function rpdCarregarDec(forcar){
+  if (_rpdDec.carregado && !forcar) return _rpdDec;
+  try {
+    var db = getDB(); if (!db) { _rpdDec.carregado = true; return _rpdDec; }
+    var d = await db.collection('config').doc(RPD_COL).get();
+    if (d && d.exists) {
+      var D = d.data() || {};
+      _rpdDec = { itens:D.itens || {}, carregado:true,
+                  atualizadoEm:D.atualizadoEm || '', atualizadoPor:D.atualizadoPor || '' };
+    } else { _rpdDec.carregado = true; }
+  } catch (e) { console.warn('rpdCarregarDec:', e); _rpdDec.carregado = true; }
+  return _rpdDec;
+}
+
+async function rpdGravarDec(){
+  try {
+    var db = getDB(); if (!db) return _cpGravou(false, 'sem conexão com a base');
+    // a leitura vem primeiro: gravar sem ter lido apagaria o que outra
+    // máquina escreveu — é a trava que o rejeite já tem
+    if (!_rpdDec.carregado) await rpdCarregarDec(true);
+    await db.collection('config').doc(RPD_COL).set({
+      itens:_rpdDec.itens || {},
+      atualizadoEm:new Date().toISOString(), atualizadoPor:cpQuem()
+    });
+    return _cpGravou(true);
+  } catch (e) {
+    console.warn('rpdGravarDec:', e);
+    return _cpGravou(false, String((e && (e.message || e.code)) || e));
+  }
+}
+
+// o comprador preencheu o acompanhamento ou escolheu a conclusão
+async function rpdSalvarDec(chave, campo, valor){
+  if (!chave) return;
+  if (!_rpdDec.carregado) await rpdCarregarDec(true);
+  var o = _rpdDec.itens[chave] || (_rpdDec.itens[chave] = { acomp:'', conclusao:'' });
+  if (campo === 'acomp') o.acomp = String(valor || '').trim();
+  if (campo === 'conclusao') {
+    var v = String(valor || '').trim();
+    // apto sem acompanhamento não é apto: a regra é dele, e a tela
+    // recusa em vez de gravar pela metade
+    if (v === 'apto' && !o.acomp) {
+      rpdRender('<span style="color:var(--vm)">✗ Para marcar <strong>apto</strong> é preciso '
+        + 'preencher o Nº de acompanhamento primeiro.</span>');
+      return;
+    }
+    o.conclusao = v;
+  }
+  o.em = new Date().toISOString(); o.por = cpQuem();
+  var ok = await rpdGravarDec();
+  rpdRender(ok ? '' : '<span style="color:var(--vm)">✗ Mudei na tela, mas não consegui '
+    + 'gravar: ' + cpEsc((_cpUltimaGravacao || {}).motivo || '') + '</span>');
+}
+
+// ── upload ─────────────────────────────────────────────────────
+async function rpdUpload(file, qual){
+  if (!file) return;
+  var st = document.getElementById('rpd-st-' + qual);
+  if (st) st.innerHTML = '⏳ lendo...';
+  try {
+    var buf = await file.arrayBuffer();
+    var wb = _lerWorkbookBR(buf, file.name);
+    var sn = wb.SheetNames[0];
+    var linhas = XLSX.utils.sheet_to_json(wb.Sheets[sn], { header:1, defval:'', raw:false });
+    if (qual === 'reap') {
+      var r = rpdLerReap(linhas, file.name);
+      if (r.faltam.length) {
+        _rpdReap = null;
+        if (st) st.innerHTML = '<span style="color:var(--vm)">✗ Não achei a(s) coluna(s) '
+          + cpEsc(r.faltam.join(' · ')) + '. O arquivo tem: '
+          + cpEsc(r.cab.filter(function(x){ return x; }).slice(0, 12).join(' · ')) + '</span>';
+        return;
+      }
+      _rpdReap = r;
+      if (st) st.innerHTML = '<span style="color:var(--vd)">✓ ' + cpEsc(file.name) + ' — '
+        + cpNum(r.linhas.length) + ' linha(s) em conta'
+        + (r.lote ? ' · ' + cpEsc(r.lote) : '')
+        + (r.semStatus ? ' · <span style="color:var(--am)">' + cpNum(r.semStatus)
+            + ' sem Status de Aprovação (fora da conta)</span>' : '')
+        + (r.semChave ? ' · <span style="color:var(--am)">' + cpNum(r.semChave)
+            + ' sem RC-Item legível</span>' : '')
+        + '</span>';
+    } else {
+      var d = rpdLerDados(linhas, file.name);
+      if (d.faltam.length) {
+        _rpdDados = null;
+        if (st) st.innerHTML = '<span style="color:var(--vm)">✗ Não achei a(s) coluna(s) '
+          + cpEsc(d.faltam.join(' · ')) + '. O arquivo tem: '
+          + cpEsc(d.cab.filter(function(x){ return x; }).slice(0, 12).join(' · ')) + '</span>';
+        return;
+      }
+      _rpdDados = d;
+      if (st) st.innerHTML = '<span style="color:var(--vd)">✓ ' + cpEsc(file.name) + ' — '
+        + cpNum(Object.keys(d.porChave).length) + ' chave(s) · ' + cpNum(d.comAcomp)
+        + ' com Nº de acompanhamento</span>';
+    }
+    await rpdCarregarDec();
+    rpdRender();
+  } catch (e) {
+    if (st) st.innerHTML = '<span style="color:var(--vm)">✗ Erro ao ler: '
+      + cpEsc(e && e.message ? e.message : String(e)) + '</span>';
+  }
+}
+function rpdDrop(e, qual){
+  e.preventDefault();
+  var f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+  if (f) rpdUpload(f, qual);
+}
+
+async function rpdAbrir(){
+  await rpdCarregarDec();
+  rpdRender();
+}
+
+// ── a tela ─────────────────────────────────────────────────────
+function rpdRender(recado){
+  var box = document.getElementById('rpd-cards');
+  var av = document.getElementById('rpd-aviso');
+  if (!box) return;
+  var a = rpdAnalisar();
+  if (av) {
+    av.innerHTML = !_rpdReap
+      ? '<span style="color:var(--tx2)">Suba a planilha da plataforma REAP para montar o '
+        + 'card. Ela é a base de tudo aqui.</span>'
+      : (!_rpdDados
+          ? '<span style="color:var(--am)">⚠ Falta a planilha DADOS REAP — sem ela o '
+            + 'Nº de acompanhamento sai em branco na exportação e nos itens a consultar.</span>'
+          : '<span style="color:var(--vd)">✓ As duas planilhas estão carregadas.</span>')
+      + (recado ? ' · ' + recado : '');
+  }
+  if (!a.ok) { box.innerHTML = ''; var c0 = document.getElementById('rpd-consultar');
+               if (c0) c0.innerHTML = ''; return; }
+
+  var card = function(rot, val, sub, cor){
+    return '<div class="kc"' + (cor ? ' style="border-top-color:' + cor + '"' : '') + '>'
+      + '<div class="kc-l">' + cpEsc(rot) + '</div>'
+      + '<div class="kc-v"' + (cor ? ' style="color:' + cor + '"' : '') + '>' + val + '</div>'
+      + (sub ? '<div class="kc-s">' + sub + '</div>' : '') + '</div>';
+  };
+  var pct = function(n){ return a.total ? cpPctTxt(n / a.total) : '0%'; };
+  var h = '<div class="cd" style="border-top:3px solid var(--vd)">'
+    + '<div class="cd-t" style="justify-content:space-between">'
+    +   '<span>♻️ ' + cpEsc(_rpdReap.lote || 'Lote') + ' — o que a plataforma devolveu</span>'
+    +   '<span style="display:flex;gap:8px">'
+    +     '<button class="btn btn-p" onclick="rpdExportar()">⬇ Exportar planilha analisada</button>'
+    +   '</span></div>'
+    + '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:.75rem">'
+    + card('TOTAL EM CONTA', cpNum(a.total), 'linhas de cotação com status')
+    + card('APROVADOS · GC LEVEL', cpNum(a.por[RPD_ST.ap]), pct(a.por[RPD_ST.ap]), 'var(--vd)')
+    + card('APROVADOS · GC PETRO', cpNum(a.por[RPD_ST.apP]), pct(a.por[RPD_ST.apP]), 'var(--az)')
+    + card('PENDENTE FORNECEDOR', cpNum(a.por[RPD_ST.pend]), pct(a.por[RPD_ST.pend]), 'var(--am)')
+    + card('REJEITADO RODRIGO', cpNum(a.por[RPD_ST.rej]), pct(a.por[RPD_ST.rej]), 'var(--vm)')
+    + '</div>'
+    + (a.semStatus
+        ? '<div style="font-size:11px;color:var(--tx2);margin-top:.5rem">ℹ ' + cpNum(a.semStatus)
+          + ' linha(s) com Status de Aprovação em branco ficaram de fora, como combinado.</div>'
+        : '')
+    + '</div>';
+
+  // o detalhe do GC LEVEL
+  h += '<div class="cd" style="border-top:3px solid var(--vd)">'
+    + '<div class="cd-t">✅ APROVADOS · GC LEVEL — ' + cpNum(a.por[RPD_ST.ap]) + ' item(ns)</div>'
+    + '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:.75rem">'
+    + card('APTOS A SEGUIR PARA REAP', cpNum(a.cat.apto),
+        'grupo comprador da Level', 'var(--vd)')
+    + card('NÃO APTOS', cpNum(a.cat.naoapto), 'INEX e FAST', 'var(--vm)')
+    + card('ITENS A CONSULTAR', cpNum(a.cat.consultar),
+        a.semAcomp ? cpNum(a.semAcomp) + ' sem resposta ainda' : 'todos respondidos',
+        a.cat.consultar ? 'var(--am)' : 'var(--vd)')
+    + '</div></div>';
+
+  box.innerHTML = h;
+  rpdRenderConsultar(a);
+}
+
+// ── o card dos itens a consultar ───────────────────────────────
+function rpdRenderConsultar(a){
+  var box = document.getElementById('rpd-consultar');
+  if (!box) return;
+  a = a || rpdAnalisar();
+  if (!a.ok || !a.consultar.length) { box.innerHTML = ''; return; }
+  var h = '<div class="cd" style="border-top:3px solid var(--am)">'
+    + '<div class="cd-t" style="justify-content:space-between">'
+    +   '<span>🔎 Itens a consultar — ' + cpNum(a.consultar.length) + '</span>'
+    +   '<button class="btn btn-s" onclick="rpdCopiarConsultar()">📋 Copiar para a equipe</button>'
+    + '</div>'
+    + '<div style="font-size:11px;color:var(--tx2);line-height:1.8;margin-bottom:.6rem">'
+    +   'O comprador responde aqui. Para marcar <strong>apto</strong> o '
+    +   '<strong>Nº de acompanhamento</strong> é obrigatório; em <strong>não apto</strong> não '
+    +   'precisa. O que for marcado apto passa a contar em <em>Aptos a seguir para Reap</em> e '
+    +   'sai assim na planilha exportada.'
+    + '</div>'
+    + '<div style="overflow:auto;max-height:520px"><table class="tb"><thead><tr>'
+    +   '<th>RC</th><th>Item</th><th>Grupo</th><th>Motivo</th><th>Texto breve</th>'
+    +   '<th>Nº acompanhamento</th><th>Conclusão</th></tr></thead><tbody>';
+  a.consultar.forEach(function(l){
+    var k = cpEsc(l.chave).replace(/'/g, "\\'");
+    var pode = !!String(l.acomp || '').trim();
+    h += '<tr>'
+      + '<td style="font-weight:600">' + cpEsc(l.rc) + '</td>'
+      + '<td>' + cpEsc(l.seq) + '</td>'
+      + '<td>' + cpEsc(l.grupo) + '</td>'
+      + '<td><span style="font-size:10.5px;background:var(--amc);color:var(--am);'
+      +   'border-radius:5px;padding:1px 6px;font-weight:600">' + cpEsc(l.motivo) + '</span></td>'
+      + '<td style="max-width:280px">' + cpEsc(String(l.texto || '').slice(0, 60)) + '</td>'
+      + '<td><input value="' + cpEsc(l.acomp || '') + '" placeholder="Nº acompanhamento"'
+      +   ' onchange="rpdSalvarDec(\'' + k + '\',\'acomp\',this.value)"'
+      +   ' style="width:150px;font-size:12px;padding:4px 7px;border:1.5px solid '
+      +   (l.acompDash ? 'var(--vd)' : 'var(--brd)') + ';border-radius:6px"></td>'
+      + '<td><select onchange="rpdSalvarDec(\'' + k + '\',\'conclusao\',this.value)"'
+      +   ' title="' + (pode ? 'conclusão do item' : 'preencha o Nº de acompanhamento para '
+      +     'poder marcar apto') + '"'
+      +   ' style="font-size:12px;padding:4px 7px;border:1.5px solid var(--brd);'
+      +   'border-radius:6px">'
+      +   '<option value="">— escolha —</option>'
+      +   '<option value="apto"' + (l.conclusao === 'apto' ? ' selected' : '')
+      +     (pode ? '' : ' disabled') + '>apto</option>'
+      +   '<option value="naoapto"' + (l.conclusao === 'naoapto' ? ' selected' : '')
+      +     '>não apto</option>'
+      + '</select></td></tr>';
+  });
+  h += '</tbody></table></div></div>';
+  box.innerHTML = h;
+}
+
+// RC, item da RC, grupo comprador e motivo — o que ele manda para a
+// equipe consultar
+function rpdTextoConsultar(){
+  var a = rpdAnalisar();
+  var l = a.consultar.filter(function(x){ return x.conclusao !== 'naoapto'; });
+  var linhas = l.map(function(x){
+    return [x.rc, x.seq, x.grupo, x.motivo].join('\t'); });
+  return 'RC\tItem da RC\tGrupo comprador\tMotivo\n' + linhas.join('\n');
+}
+async function rpdCopiarConsultar(){
+  var txt = rpdTextoConsultar();
+  var n = txt.split('\n').length - 1;
+  try {
+    await navigator.clipboard.writeText(txt);
+    rpdRender('<span style="color:var(--vd)">✓ ' + cpNum(n) + ' item(ns) copiados — cole no '
+      + 'e-mail ou na planilha.</span>');
+  } catch (e) {
+    rpdRender('<span style="color:var(--vm)">✗ não consegui copiar; o navegador bloqueou.</span>');
+  }
+}
+
+// ── a planilha exportada ───────────────────────────────────────
+// A ordem das colunas é a que ele ditou, de A a AC. O Nº de
+// acompanhamento é o único campo em que o dash manda: o que o
+// comprador respondeu no card de consulta vence o que veio da
+// planilha.
+var RPD_EXCEL_COLS = [
+  { t:'Lote',                  wch:12, v:function(l){ return l.lote || ''; } },
+  { t:'Status',                wch:24, v:function(l){ return l.status || ''; } },
+  { t:'Chave',                 wch:14, v:function(l){ return l.chave || ''; } },
+  { t:'RC',                    wch:12, v:function(l){ return l.rc || ''; } },
+  { t:'SEQ',                   wch:8,  v:function(l){ return l.seq || ''; } },
+  { t:'Grupo Comprador',       wch:16, v:function(l){ return l.grupo || ''; } },
+  { t:'Nº Acompanhamento',     wch:20, v:function(l){ return l.acomp || ''; } },
+  { t:'Centro',                wch:10, v:function(l){ return l.centro || ''; } },
+  { t:'Material',              wch:14, v:function(l){ return l.material || ''; } },
+  { t:'Texto Breve',           wch:44, v:function(l){ return l.texto || ''; } },
+  { t:'Quantidade',            wch:12, v:function(l){ return l.qtd || ''; } },
+  { t:'Preço Avaliado',        wch:16, v:function(l){ return l.precoAval || ''; } },
+  { t:'Pedido Referência',     wch:18, v:function(l){ return l.pedidoRef || ''; } },
+  { t:'Fornecedor',            wch:38, v:function(l){ return l.forn || ''; } },
+  { t:'Código SAP',            wch:14, v:function(l){ return l.sap || ''; } },
+  { t:'CNPJ',                  wch:20, v:function(l){ return l.cnpj || ''; } },
+  { t:'Preço Unitário',        wch:16, v:function(l){ return l.precoUni || ''; } },
+  { t:'Preço Total',           wch:16, v:function(l){ return l.precoTot || ''; } },
+  { t:'Resposta',              wch:14, v:function(l){ return l.resposta || ''; } },
+  { t:'Observação',            wch:30, v:function(l){ return l.obs || ''; } },
+  { t:'Desconto',              wch:12, v:function(l){ return l.desconto || ''; } },
+  { t:'Prazo de Entrega',      wch:16, v:function(l){ return l.prazo || ''; } },
+  { t:'Status da Aprovação',   wch:18, v:function(l){ return l.statusAp || ''; } },
+  { t:'Motivo da Rejeição',    wch:28, v:function(l){ return l.motivoRej || ''; } },
+  { t:'Aprovado/Rejeitado em', wch:20, v:function(l){ return l.decididoEm || ''; } },
+  { t:'Pedido Emitido',        wch:16, v:function(l){ return l.pedidoEmi || ''; } },
+  { t:'ICMS (%)',              wch:10, v:function(l){ return l.icms || ''; } },
+  { t:'IPI (%)',               wch:10, v:function(l){ return l.ipi || ''; } },
+  { t:'ST',                    wch:8,  v:function(l){ return l.st || ''; } }
+];
+// as duas colunas que o dash acrescenta no fim, para a análise não se
+// perder quando ele abrir a planilha fora daqui
+var RPD_EXCEL_EXTRA = [
+  { t:'Classificação Level',   wch:22, v:function(l){
+      if (l.status !== RPD_ST.ap) return '';
+      return l.catFinal === 'apto' ? 'Apto a seguir para Reap'
+        : (l.catFinal === 'naoapto' ? 'Não apto' : 'A consultar'); } },
+  { t:'Motivo da consulta',    wch:18, v:function(l){ return l.motivo || ''; } }
+];
+
+function rpdMontarPlanilha(){
+  var a = rpdAnalisar();
+  if (!a.ok) return null;
+  var cols = RPD_EXCEL_COLS.concat(RPD_EXCEL_EXTRA);
+  var aoa = [cols.map(function(c){ return c.t; })];
+  // na ordem do status e, dentro dele, por RC
+  var ordem = [RPD_ST.ap, RPD_ST.apP, RPD_ST.pend, RPD_ST.rej];
+  var linhas = a.linhas.slice().sort(function(x, y){
+    var ix = ordem.indexOf(x.status), iy = ordem.indexOf(y.status);
+    if (ix !== iy) return ix - iy;
+    if (x.rc !== y.rc) return String(x.rc).localeCompare(String(y.rc));
+    return String(x.seq).localeCompare(String(y.seq));
+  });
+  linhas.forEach(function(l){
+    aoa.push(cols.map(function(c){ return c.v(l); }));
+  });
+  var ws = XLSX.utils.aoa_to_sheet(aoa);
+  ws['!cols'] = cols.map(function(c){ return { wch:c.wch || 14 }; });
+  ws['!autofilter'] = { ref: XLSX.utils.encode_range({
+    s:{ r:0, c:0 }, e:{ r:Math.max(1, aoa.length) - 1, c:cols.length - 1 } }) };
+  return { ws:ws, n:linhas.length, cols:cols.length, a:a };
+}
+
+function rpdExportar(){
+  try {
+    var m = rpdMontarPlanilha();
+    if (!m) { alert('Suba a planilha da plataforma REAP antes de exportar.'); return null; }
+    var wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, m.ws, 'Reaproveitamento');
+    var nome = 'Reaproveitamento_Dangelo_'
+      + String((_rpdReap.lote || 'lote')).replace(/[^0-9A-Za-z]+/g, '_')
+      + '_' + cpHojeISO().replace(/-/g, '') + '.xlsx';
+    XLSX.writeFile(wb, nome, { compression:true });
+    rpdRender('<span style="color:var(--vd)">✓ ' + cpEsc(nome) + ' — ' + cpNum(m.n)
+      + ' linha(s)'
+      + (!_rpdDados ? ' · <span style="color:var(--am)">sem a planilha DADOS REAP, o Nº de '
+          + 'acompanhamento saiu só com o que você respondeu aqui</span>' : '')
+      + '</span>');
+    return { arquivo:nome, n:m.n };
+  } catch (e) {
+    alert('Não consegui exportar: ' + (e && e.message ? e.message : e));
+    return null;
+  }
 }
 
 // ══ ZERAR A DISTRIBUIÇÃO DE ABRIR PATEC (08/12) ══════════════════
