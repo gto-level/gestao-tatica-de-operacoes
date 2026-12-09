@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '10/12 09:15';
+var GTO_BUILD = '10/12 10:30';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -30975,6 +30975,20 @@ async function rpdGravarDec(){
 }
 
 // o comprador preencheu o acompanhamento ou escolheu a conclusão
+// O Nº de acompanhamento que VALE para a linha: o que o comprador
+// digitou aqui ou, na falta dele, o que veio da planilha DADOS REAP.
+//
+// 10/12 — a trava do "apto" olhava só o que tinha sido digitado no
+// dash. Numa linha que já vinha com o número da planilha (EPI_ET,
+// INDIC_FORN...) o campo estava preenchido na tela e mesmo assim o
+// apto era recusado: "quando eu escolho apto, ele não funciona".
+function rpdAcompDe(chave){
+  var d = (_rpdDec.itens || {})[chave];
+  if (d && String(d.acomp || '').trim()) return String(d.acomp).trim();
+  var b = ((_rpdDados && _rpdDados.porChave) || {})[chave];
+  return (b && String(b.acomp || '').trim()) || '';
+}
+
 async function rpdSalvarDec(chave, campo, valor){
   if (!chave) return;
   if (!_rpdDec.carregado) await rpdCarregarDec(true);
@@ -30984,9 +30998,9 @@ async function rpdSalvarDec(chave, campo, valor){
     var v = String(valor || '').trim();
     // apto sem acompanhamento não é apto: a regra é dele, e a tela
     // recusa em vez de gravar pela metade
-    if (v === 'apto' && !o.acomp) {
-      rpdRender('<span style="color:var(--vm)">✗ Para marcar <strong>apto</strong> é preciso '
-        + 'preencher o Nº de acompanhamento primeiro.</span>');
+    if (v === 'apto' && !rpdAcompDe(chave)) {
+      rpdRender('', { chave:chave, erro:'Para marcar <strong>apto</strong> é preciso '
+        + 'preencher o Nº de acompanhamento desta RC primeiro.' });
       return;
     }
     o.conclusao = v;
@@ -31197,7 +31211,9 @@ async function rpdAbrir(){
 }
 
 // ── a tela ─────────────────────────────────────────────────────
-function rpdRender(recado){
+var _rpdErroLinha = null;      // { chave, erro } da última recusa
+function rpdRender(recado, erro){
+  _rpdErroLinha = erro || null;
   var box = document.getElementById('rpd-cards');
   var av = document.getElementById('rpd-aviso');
   if (!box) return;
@@ -31420,6 +31436,9 @@ function rpdRenderConsultar(a){
     +   '<span style="color:var(--vm);font-weight:600">→ ' + cpNum(nNao)
     +     ' foram para Não aptos</span>'
     + '</div>'
+    + (_rpdErroLinha
+        ? '<div class="al al-v" style="font-size:12px;margin-bottom:.5rem">✗ '
+          + _rpdErroLinha.erro + '</div>' : '')
     + '<div style="font-size:11px;color:var(--tx2);line-height:1.8;margin-bottom:.6rem">'
     +   'Responda na coluna <strong>Conclusão</strong>. <strong>Apto</strong> move o item para '
     +   '<em>Aptos a seguir para Reap</em>; <strong>não apto</strong> move para '
@@ -31434,7 +31453,8 @@ function rpdRenderConsultar(a){
   a.consultar.forEach(function(l){
     var k = cpEsc(l.chave).replace(/'/g, "\\'");
     var pode = !!String(l.acomp || '').trim();
-    h += '<tr>'
+    var falhou = _rpdErroLinha && _rpdErroLinha.chave === l.chave;
+    h += '<tr' + (falhou ? ' id="rpd-tr-erro" style="background:var(--vmc)"' : '') + '>'
       + '<td style="font-weight:600">' + cpEsc(l.rc) + '</td>'
       + '<td>' + cpEsc(l.seq) + '</td>'
       + '<td>' + cpEsc(l.grupo) + '</td>'
@@ -31442,9 +31462,11 @@ function rpdRenderConsultar(a){
       +   'border-radius:5px;padding:1px 6px;font-weight:600">' + cpEsc(l.motivo) + '</span></td>'
       + '<td style="max-width:280px">' + cpEsc(String(l.texto || '').slice(0, 60)) + '</td>'
       + '<td><input value="' + cpEsc(l.acomp || '') + '" placeholder="Nº acompanhamento"'
+      +   (falhou ? ' id="rpd-inp-erro"' : '')
       +   ' onchange="rpdSalvarDec(\'' + k + '\',\'acomp\',this.value)"'
       +   ' style="width:150px;font-size:12px;padding:4px 7px;border:1.5px solid '
-      +   (l.acompDash ? 'var(--vd)' : 'var(--brd)') + ';border-radius:6px"></td>'
+      +   (falhou ? 'var(--vm)' : (l.acompDash ? 'var(--vd)' : 'var(--brd)'))
+      +   ';border-radius:6px"></td>'
       + '<td><select onchange="rpdSalvarDec(\'' + k + '\',\'conclusao\',this.value)"'
       +   ' title="' + (pode ? 'conclusão do item'
             : 'preencha o Nº de acompanhamento para poder marcar apto') + '"'
@@ -31470,6 +31492,14 @@ function rpdRenderConsultar(a){
   });
   h += '</tbody></table></div></div>';
   box.innerHTML = h;
+  // leva o olho ate a linha que nao aceitou, e ja deixa o cursor no
+  // campo que falta preencher
+  if (_rpdErroLinha) {
+    try {
+      var inp = document.getElementById('rpd-inp-erro');
+      if (inp) { inp.scrollIntoView({ block:'center' }); inp.focus(); }
+    } catch (e) {}
+  }
 }
 
 // RC, item da RC, grupo comprador e motivo — o que ele manda para a
