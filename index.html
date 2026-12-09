@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '09/12 16:30';
+var GTO_BUILD = '09/12 18:10';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -3811,6 +3811,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--azm);box
           </div>
 
           <div id="rpd-cards"></div>
+          <div id="rpd-lista"></div>
           <div id="rpd-consultar"></div>
 
         </div><!-- /cp-sub-reapd -->
@@ -30994,6 +30995,124 @@ async function rpdSalvarDec(chave, campo, valor){
     + 'gravar: ' + cpEsc((_cpUltimaGravacao || {}).motivo || '') + '</span>');
 }
 
+// ── GUARDAR O LOTE NA NUVEM (09/12) ────────────────────────────
+// André: "ele não está salvando na nuvem."
+//
+// As duas planilhas passam a ir para o Firebase, no mesmo formato das
+// outras bases grandes do módulo: blocos de STRING JSON, por tamanho,
+// com o índice gravado POR ÚLTIMO. O Firestore recusa array dentro de
+// array — foi o que já derrubou as seis bases do Montar base em 03/12
+// —, então nada aqui grava lista de listas.
+var RPD_BLOCO_BYTES = 400000;
+var RPD_DOC = 'reap_dangelo_base';
+var RPD_BLOCOS = 'reap_dangelo_blocos';
+
+function rpdBlocosJson(linhas){
+  var out = [], atual = [], tam = 2;
+  (linhas || []).forEach(function(l){
+    var t = JSON.stringify(l);
+    if (atual.length && tam + t.length + 1 > RPD_BLOCO_BYTES) {
+      out.push(JSON.stringify(atual)); atual = []; tam = 2;
+    }
+    atual.push(l); tam += t.length + 1;
+  });
+  if (atual.length) out.push(JSON.stringify(atual));
+  return out;
+}
+
+// o que vai para a nuvem de cada linha: só o que a tela e a planilha
+// usam, para o documento não crescer à toa
+function rpdEnxuto(l){
+  var o = {};
+  RPD_CAMPOS.forEach(function(c){ o[c[0]] = l[c[0]] || ''; });
+  o.rc = l.rc || ''; o.seq = l.seq || ''; o.chave = l.chave || '';
+  return o;
+}
+
+async function rpdGuardar(){
+  var r = { ok:false, erro:'', blocos:0, linhas:0 };
+  try {
+    if (!_rpdReap || !_rpdReap.linhas.length) { r.erro = 'nada carregado'; return r; }
+    var db = getDB();
+    if (!db) { r.erro = 'sem conexão com o Firebase'; return r; }
+    var linhas = _rpdReap.linhas.map(rpdEnxuto);
+    r.linhas = linhas.length;
+    var st = document.getElementById('rpd-aviso');
+    var blocos = rpdBlocosJson(linhas);
+    r.blocos = blocos.length;
+    for (var i = 0; i < blocos.length; i += 5) {
+      var lote = [];
+      for (var j = i; j < Math.min(i + 5, blocos.length); j++) {
+        lote.push(db.collection(RPD_BLOCOS).doc('b' + j).set({ i:j, json:blocos[j] }));
+      }
+      await Promise.all(lote);
+      if (st) st.innerHTML = '⏳ guardando no Firebase — '
+        + cpNum(Math.min(i + 5, blocos.length)) + ' de ' + cpNum(blocos.length) + ' blocos...';
+    }
+    // o Nº de acompanhamento da planilha DADOS vai junto, já casado por
+    // chave: é um objeto, nunca uma lista de listas
+    var acomp = {};
+    var pc = (_rpdDados && _rpdDados.porChave) || {};
+    Object.keys(pc).forEach(function(k){ if (pc[k].acomp) acomp[k] = pc[k].acomp; });
+    // o índice por último, para nunca apontar para bloco que não existe
+    await db.collection('config').doc(RPD_DOC).set({
+      v:1, lote:_rpdReap.lote || '', arquivo:_rpdReap.arquivo || '',
+      arquivoDados:(_rpdDados && _rpdDados.arquivo) || '',
+      linhas:linhas.length, blocos:blocos.length,
+      semStatus:_rpdReap.semStatus || 0, semChave:_rpdReap.semChave || 0,
+      acomp:acomp, temDados:!!_rpdDados,
+      atualizadoEm:new Date().toISOString(), atualizadoPor:cpQuem()
+    });
+    r.ok = true;
+  } catch (e) {
+    r.erro = String((e && (e.message || e.code)) || e);
+    console.warn('rpdGuardar:', e);
+  }
+  return r;
+}
+
+async function rpdCarregarBase(){
+  var r = { ok:false, erro:'', linhas:0 };
+  try {
+    var db = getDB();
+    if (!db) { r.erro = 'sem conexão com o Firebase'; return r; }
+    var doc = await db.collection('config').doc(RPD_DOC).get();
+    if (!doc || !doc.exists) { r.erro = 'nada guardado ainda'; return r; }
+    var d = doc.data() || {};
+    var linhas = [];
+    for (var i = 0; i < (+d.blocos || 0); i++) {
+      var b = await db.collection(RPD_BLOCOS).doc('b' + i).get();
+      if (!b || !b.exists) { r.erro = 'falta o bloco ' + i + ' no Firebase'; return r; }
+      try { linhas = linhas.concat(JSON.parse((b.data() || {}).json || '[]')); }
+      catch (e) { r.erro = 'bloco ' + i + ' ilegível'; return r; }
+    }
+    // a classificação é refeita na leitura: se a regra mudar, o que
+    // está guardado acompanha, em vez de ficar com a conta velha
+    linhas.forEach(function(l){
+      var g = rpdGrupoCat(l.grupo);
+      l.level = g.level; l.cat = g.cat; l.motivo = g.motivo;
+      l.status = rpdStatusDe(l.statusAp, g.level);
+    });
+    _rpdReap = { linhas:linhas.filter(function(l){ return l.status; }),
+                 arquivo:d.arquivo || '', cab:[], lidas:linhas.length,
+                 semStatus:+d.semStatus || 0, semChave:+d.semChave || 0,
+                 faltam:[], lotes:{}, lote:d.lote || '',
+                 lidoEm:d.atualizadoEm || '', daNuvem:true,
+                 atualizadoPor:d.atualizadoPor || '' };
+    var pc = {};
+    Object.keys(d.acomp || {}).forEach(function(k){ pc[k] = { acomp:d.acomp[k], grupo:'' }; });
+    _rpdDados = d.temDados
+      ? { porChave:pc, arquivo:d.arquivoDados || '', lidas:Object.keys(pc).length,
+          comAcomp:Object.keys(pc).length, cab:[], faltam:[], daNuvem:true }
+      : null;
+    r.ok = true; r.linhas = _rpdReap.linhas.length;
+  } catch (e) {
+    r.erro = String((e && (e.message || e.code)) || e);
+    console.warn('rpdCarregarBase:', e);
+  }
+  return r;
+}
+
 // ── upload ─────────────────────────────────────────────────────
 async function rpdUpload(file, qual){
   if (!file) return;
@@ -31038,6 +31157,17 @@ async function rpdUpload(file, qual){
     }
     await rpdCarregarDec();
     rpdRender();
+    // e sobe para a nuvem, para a outra máquina ver o mesmo lote
+    if (_rpdReap && _rpdReap.linhas.length) {
+      var g = await rpdGuardar();
+      rpdRender(g.ok
+        ? '<span style="color:var(--vd)">☁ guardado no Firebase (' + cpNum(g.linhas)
+          + ' linhas em ' + cpNum(g.blocos) + ' bloco(s)) — abre igual em qualquer '
+          + 'máquina.</span>'
+        : '<span style="color:var(--vm)">✗ não consegui guardar no Firebase ('
+          + cpEsc(g.erro) + '): nesta sessão funciona, mas em outra máquina não vai '
+          + 'aparecer.</span>');
+    }
   } catch (e) {
     if (st) st.innerHTML = '<span style="color:var(--vm)">✗ Erro ao ler: '
       + cpEsc(e && e.message ? e.message : String(e)) + '</span>';
@@ -31051,6 +31181,16 @@ function rpdDrop(e, qual){
 
 async function rpdAbrir(){
   await rpdCarregarDec();
+  // sem base na sessão, busca a que está guardada — é o que faz a aba
+  // abrir pronta em qualquer máquina
+  if (!_rpdReap) {
+    var av = document.getElementById('rpd-aviso');
+    if (av) av.innerHTML = '⏳ procurando o último lote guardado...';
+    var r = await rpdCarregarBase();
+    if (!r.ok && r.erro && r.erro !== 'nada guardado ainda') {
+      if (av) av.innerHTML = '<span style="color:var(--vm)">✗ ' + cpEsc(r.erro) + '</span>';
+    }
+  }
   rpdRender();
 }
 
@@ -31073,9 +31213,16 @@ function rpdRender(recado){
   if (!a.ok) { box.innerHTML = ''; var c0 = document.getElementById('rpd-consultar');
                if (c0) c0.innerHTML = ''; return; }
 
-  var card = function(rot, val, sub, cor){
-    return '<div class="kc"' + (cor ? ' style="border-top-color:' + cor + '"' : '') + '>'
-      + '<div class="kc-l">' + cpEsc(rot) + '</div>'
+  // 09/12 — os cards são botões: clicar mostra as RCs que estão
+  // dentro dele. André: "quando eu clico nos cards ele não está
+  // mostrando, fica travado nos itens a consultar."
+  var card = function(rot, val, sub, cor, filtro){
+    var sel = filtro && _rpdFiltro === filtro;
+    return '<div class="kc" onclick="rpdFiltrar(\'' + (filtro || '') + '\')"'
+      + ' title="clique para ver as RCs deste card"'
+      + ' style="cursor:pointer;' + (cor ? 'border-top-color:' + cor + ';' : '')
+      + (sel ? 'outline:2px solid ' + (cor || 'var(--az)') + ';outline-offset:2px' : '') + '">'
+      + '<div class="kc-l">' + cpEsc(rot) + (sel ? ' ▾' : '') + '</div>'
       + '<div class="kc-v"' + (cor ? ' style="color:' + cor + '"' : '') + '>' + val + '</div>'
       + (sub ? '<div class="kc-s">' + sub + '</div>' : '') + '</div>';
   };
@@ -31087,11 +31234,15 @@ function rpdRender(recado){
     +     '<button class="btn btn-p" onclick="rpdExportar()">⬇ Exportar planilha analisada</button>'
     +   '</span></div>'
     + '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:.75rem">'
-    + card('TOTAL EM CONTA', cpNum(a.total), 'linhas de cotação com status')
-    + card('APROVADOS · GC LEVEL', cpNum(a.por[RPD_ST.ap]), pct(a.por[RPD_ST.ap]), 'var(--vd)')
-    + card('APROVADOS · GC PETRO', cpNum(a.por[RPD_ST.apP]), pct(a.por[RPD_ST.apP]), 'var(--az)')
-    + card('PENDENTE FORNECEDOR', cpNum(a.por[RPD_ST.pend]), pct(a.por[RPD_ST.pend]), 'var(--am)')
-    + card('REJEITADO RODRIGO', cpNum(a.por[RPD_ST.rej]), pct(a.por[RPD_ST.rej]), 'var(--vm)')
+    + card('TOTAL EM CONTA', cpNum(a.total), 'linhas de cotação com status', '', 'tudo')
+    + card('APROVADOS · GC LEVEL', cpNum(a.por[RPD_ST.ap]), pct(a.por[RPD_ST.ap]),
+        'var(--vd)', 'level')
+    + card('APROVADOS · GC PETRO', cpNum(a.por[RPD_ST.apP]), pct(a.por[RPD_ST.apP]),
+        'var(--az)', 'petro')
+    + card('PENDENTE FORNECEDOR', cpNum(a.por[RPD_ST.pend]), pct(a.por[RPD_ST.pend]),
+        'var(--am)', 'pend')
+    + card('REJEITADO RODRIGO', cpNum(a.por[RPD_ST.rej]), pct(a.por[RPD_ST.rej]),
+        'var(--vm)', 'rej')
     + '</div>'
     + (a.semStatus
         ? '<div style="font-size:11px;color:var(--tx2);margin-top:.5rem">ℹ ' + cpNum(a.semStatus)
@@ -31104,15 +31255,130 @@ function rpdRender(recado){
     + '<div class="cd-t">✅ APROVADOS · GC LEVEL — ' + cpNum(a.por[RPD_ST.ap]) + ' item(ns)</div>'
     + '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:.75rem">'
     + card('APTOS A SEGUIR PARA REAP', cpNum(a.cat.apto),
-        'grupo comprador da Level', 'var(--vd)')
-    + card('NÃO APTOS', cpNum(a.cat.naoapto), 'INEX e FAST', 'var(--vm)')
+        'grupo comprador da Level', 'var(--vd)', 'apto')
+    + card('NÃO APTOS', cpNum(a.cat.naoapto), 'INEX e FAST', 'var(--vm)', 'naoapto')
     + card('ITENS A CONSULTAR', cpNum(a.cat.consultar),
         a.semAcomp ? cpNum(a.semAcomp) + ' sem resposta ainda' : 'todos respondidos',
-        a.cat.consultar ? 'var(--am)' : 'var(--vd)')
+        a.cat.consultar ? 'var(--am)' : 'var(--vd)', 'consultar')
     + '</div></div>';
 
   box.innerHTML = h;
+  rpdRenderLista(a);
   rpdRenderConsultar(a);
+}
+
+// ── a lista do card escolhido (09/12) ──────────────────────────
+var _rpdFiltro = '';
+var RPD_FILTROS = {
+  tudo:      { nome:'Tudo em conta',          f:function(l){ return true; } },
+  level:     { nome:'APROVADOS · GC LEVEL',   f:function(l){ return l.status === RPD_ST.ap; } },
+  petro:     { nome:'APROVADOS · GC PETRO',   f:function(l){ return l.status === RPD_ST.apP; } },
+  pend:      { nome:'pendente fornecedor',    f:function(l){ return l.status === RPD_ST.pend; } },
+  rej:       { nome:'rejeitado Rodrigo',      f:function(l){ return l.status === RPD_ST.rej; } },
+  apto:      { nome:'Aptos a seguir para Reap',
+               f:function(l){ return l.status === RPD_ST.ap && l.catFinal === 'apto'; } },
+  naoapto:   { nome:'Não aptos (INEX e FAST)',
+               f:function(l){ return l.status === RPD_ST.ap && l.catFinal === 'naoapto'; } },
+  consultar: { nome:'Itens a consultar',
+               f:function(l){ return l.status === RPD_ST.ap && l.cat === 'consultar'; } }
+};
+function rpdFiltrar(k){
+  _rpdFiltro = (_rpdFiltro === k) ? '' : (k || '');
+  rpdRender();
+  var el = document.getElementById('rpd-lista');
+  if (el && _rpdFiltro) { try { el.scrollIntoView({ behavior:'smooth', block:'nearest' }); }
+                          catch (e) {} }
+}
+
+// as linhas do filtro, já sem repetir a mesma RC quando o card é de
+// item (aprovado) — nos pendentes e rejeitados cada linha é um
+// fornecedor diferente, e aí todas aparecem
+function rpdLinhasDoFiltro(a, k){
+  var cfg = RPD_FILTROS[k];
+  if (!cfg) return [];
+  var l = (a.linhas || []).filter(cfg.f);
+  if (['level','petro','apto','naoapto','consultar'].indexOf(k) !== -1) {
+    var vis = {}, out = [];
+    l.forEach(function(x){ if (vis[x.chave]) return; vis[x.chave] = 1; out.push(x); });
+    l = out;
+  }
+  return l.sort(function(x, y){
+    if (x.rc !== y.rc) return String(x.rc).localeCompare(String(y.rc));
+    return String(x.seq).localeCompare(String(y.seq));
+  });
+}
+
+var RPD_LISTA_MAX = 400;
+function rpdRenderLista(a){
+  var box = document.getElementById('rpd-lista');
+  if (!box) return;
+  if (!_rpdFiltro || !RPD_FILTROS[_rpdFiltro]) { box.innerHTML = ''; return; }
+  var cfg = RPD_FILTROS[_rpdFiltro];
+  var l = rpdLinhasDoFiltro(a, _rpdFiltro);
+  var corte = l.slice(0, RPD_LISTA_MAX);
+  var h = '<div class="cd" style="border-top:3px solid var(--az)">'
+    + '<div class="cd-t" style="justify-content:space-between">'
+    +   '<span>📄 ' + cpEsc(cfg.nome) + ' — ' + cpNum(l.length) + '</span>'
+    +   '<span style="display:flex;gap:8px">'
+    +     '<button class="btn btn-s" onclick="rpdCopiarLista()">📋 Copiar</button>'
+    +     '<button class="btn btn-s" onclick="rpdFiltrar(\'\')">✕ Fechar</button></span>'
+    + '</div>';
+  if (!l.length) {
+    h += '<div style="font-size:12px;color:var(--tx2)">Nenhuma RC neste card.</div></div>';
+    box.innerHTML = h; return;
+  }
+  h += '<div style="overflow:auto;max-height:520px"><table class="tb"><thead><tr>'
+    + '<th>RC</th><th>Item</th><th>Grupo</th><th>Status</th><th>Classificação</th>'
+    + '<th>Texto breve</th><th>Fornecedor</th><th style="text-align:right">Preço total</th>'
+    + '<th>Nº acomp.</th></tr></thead><tbody>';
+  corte.forEach(function(x){
+    h += '<tr>'
+      + '<td style="font-weight:600">' + cpEsc(x.rc) + '</td>'
+      + '<td>' + cpEsc(x.seq) + '</td>'
+      + '<td>' + cpEsc(x.grupo) + '</td>'
+      + '<td style="font-size:11px">' + cpEsc(x.status) + '</td>'
+      + '<td style="font-size:11px">'
+      +   (x.status === RPD_ST.ap
+            ? (x.catFinal === 'apto' ? '<span style="color:var(--vd);font-weight:600">apto</span>'
+               : (x.catFinal === 'naoapto'
+                   ? '<span style="color:var(--vm)">não apto</span>'
+                   : '<span style="color:var(--am)">consultar · ' + cpEsc(x.motivo) + '</span>'))
+            : '—') + '</td>'
+      + '<td style="max-width:260px">' + cpEsc(String(x.texto || '').slice(0, 54)) + '</td>'
+      + '<td style="max-width:200px;font-size:11px">'
+      +   cpEsc(String(x.forn || '').slice(0, 32)) + '</td>'
+      + '<td style="text-align:right;font-size:11px">' + cpEsc(x.precoTot || '') + '</td>'
+      + '<td style="font-size:11px">' + cpEsc(x.acomp || '') + '</td>'
+      + '</tr>';
+  });
+  h += '</tbody></table></div>'
+    + (l.length > RPD_LISTA_MAX
+        ? '<div style="font-size:11px;color:var(--am);margin-top:5px">Mostrando as '
+          + cpNum(RPD_LISTA_MAX) + ' primeiras de ' + cpNum(l.length)
+          + ' — o botão Copiar leva todas, e a planilha exportada também.</div>' : '')
+    + '</div>';
+  box.innerHTML = h;
+}
+
+async function rpdCopiarLista(){
+  var a = rpdAnalisar();
+  var l = rpdLinhasDoFiltro(a, _rpdFiltro);
+  var cab = ['RC','Item','Grupo','Status','Classificação','Texto breve','Fornecedor',
+             'Preço total','Nº acompanhamento'];
+  var txt = cab.join('\t') + '\n' + l.map(function(x){
+    var cl = x.status !== RPD_ST.ap ? ''
+      : (x.catFinal === 'apto' ? 'apto'
+         : (x.catFinal === 'naoapto' ? 'não apto' : 'consultar · ' + x.motivo));
+    return [x.rc, x.seq, x.grupo, x.status, cl, x.texto, x.forn, x.precoTot,
+            x.acomp || ''].join('\t');
+  }).join('\n');
+  try {
+    await navigator.clipboard.writeText(txt);
+    rpdRender('<span style="color:var(--vd)">✓ ' + cpNum(l.length)
+      + ' linha(s) copiadas.</span>');
+  } catch (e) {
+    rpdRender('<span style="color:var(--vm)">✗ o navegador bloqueou a cópia.</span>');
+  }
 }
 
 // ── o card dos itens a consultar ───────────────────────────────
