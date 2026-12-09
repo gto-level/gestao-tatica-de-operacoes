@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '10/12 10:30';
+var GTO_BUILD = '10/12 11:20';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -30933,8 +30933,15 @@ function rpdAnalisar(){
     }
     o.linhas.push(l);
   });
-  // o que segue para o Dangelo: apto da Level + GC Petro
-  o.dangelo = (o.cat.apto || 0) + (o.por[RPD_ST.apP] || 0);
+  // O que segue para o Dangelo.
+  //
+  // 10/12 — era apto da Level + GC Petro. André: "para a primeira
+  // análise não vamos precisar fazer a separação; então vamos
+  // considerar aprovados GC Level e aprovados GC Petro, ou seja
+  // 171 + 221 = 392." Então é TUDO que foi aprovado; a divisão em
+  // apto / não apto / a consultar continua nos cards de baixo, só não
+  // muda mais este número.
+  o.dangelo = (o.por[RPD_ST.ap] || 0) + (o.por[RPD_ST.apP] || 0);
   o.consultar.sort(function(a, b){
     if (a.motivo !== b.motivo) return String(a.motivo).localeCompare(String(b.motivo));
     return String(a.rc).localeCompare(String(b.rc));
@@ -31256,7 +31263,7 @@ function rpdRender(recado, erro){
     // 10/12 — o que de fato segue para o Dangelo: os aptos da Level
     // mais tudo que é GC Petro
     + card('TOTAL ENVIADO PARA DANGELO', cpNum(a.dangelo),
-        cpNum(a.cat.apto) + ' aptos da Level + ' + cpNum(a.por[RPD_ST.apP]) + ' GC Petro',
+        cpNum(a.por[RPD_ST.ap]) + ' GC Level + ' + cpNum(a.por[RPD_ST.apP]) + ' GC Petro',
         'var(--azm)', 'dangelo')
     + card('APROVADOS · GC LEVEL', cpNum(a.por[RPD_ST.ap]), pct(a.por[RPD_ST.ap]),
         'var(--vd)', 'level')
@@ -31297,8 +31304,8 @@ var RPD_FILTROS = {
   level:     { nome:'APROVADOS · GC LEVEL',   f:function(l){ return l.status === RPD_ST.ap; } },
   petro:     { nome:'APROVADOS · GC PETRO',   f:function(l){ return l.status === RPD_ST.apP; } },
   dangelo:   { nome:'Total enviado para Dangelo',
-               f:function(l){ return l.status === RPD_ST.apP
-                 || (l.status === RPD_ST.ap && l.catFinal === 'apto'); } },
+               f:function(l){ return l.status === RPD_ST.ap
+                 || l.status === RPD_ST.apP; } },
   pend:      { nome:'pendente fornecedor',    f:function(l){ return l.status === RPD_ST.pend; } },
   rej:       { nome:'rejeitado Rodrigo',      f:function(l){ return l.status === RPD_ST.rej; } },
   apto:      { nome:'Aptos a seguir para Reap',
