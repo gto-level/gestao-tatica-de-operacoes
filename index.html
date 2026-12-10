@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '11/12 06:05';
+var GTO_BUILD = '11/12 06:25';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -24708,6 +24708,8 @@ function rpgExcel(){
 // Nesta teriam dois cards: o primeiro com os itens emitidos
 // (comprador, lote, RC, item, pedido) e o segundo com os itens que
 // não deram pedidos (comprador, lote, RC, item, status e comentário)."
+// 11/12, segunda rodada: o segundo card virou "Reap não realizado" —
+// "preciso trocar a frase 'não deu pedido' por algo mais executivo".
 //
 // O histórico guarda por RC+item QUEM pegou, EM QUE LOTE e, quando
 // aparece na medição, QUAL PEDIDO saiu. O status e o comentário não
@@ -24890,7 +24892,7 @@ function rphExcel(){
     ls.sem.forEach(function(x){ a2.push([x.comprador, x.lote, x.rc, x.item, x.st, x.obs]); });
     var w2 = XLSX.utils.aoa_to_sheet(a2);
     w2['!cols'] = [{wch:18},{wch:12},{wch:12},{wch:8},{wch:22},{wch:40}];
-    XLSX.utils.book_append_sheet(wb, w2, 'Sem pedido');
+    XLSX.utils.book_append_sheet(wb, w2, 'Reap não realizado');
     var nome = 'Reap_Historico_' + cpHojeISO().replace(/-/g, '') + '.xlsx';
     XLSX.writeFile(wb, nome, { compression:true });
     return { arquivo:nome, com:ls.com.length, sem:ls.sem.length };
@@ -24946,7 +24948,7 @@ function rphRender(recado){
     +     ' onclick="rphAbaSel(\'emitidos\')">✅ Itens emitidos ('
     +     cpNum(ls.com.length) + ')</button>'
     +   '<button class="stab' + (_rphAba === 'sem' ? ' active' : '') + '"'
-    +     ' onclick="rphAbaSel(\'sem\')">⏳ Não deu pedido ('
+    +     ' onclick="rphAbaSel(\'sem\')">⏳ Reap não realizado ('
     +     cpNum(ls.sem.length) + ')</button>'
     + '</div>'
     + (_rph.atualizadoEm
@@ -24991,19 +24993,19 @@ function rphRender(recado){
     box1.innerHTML = h + '</div>';
   }
 
-  // ── card 2: os que não deram pedido ──────────────────────────
+  // ── card 2: o reap não realizado ─────────────────────────────
   var box2 = document.getElementById('rph-sem');
   if (box2) box2.style.display = (_rphAba === 'sem') ? 'block' : 'none';
   if (box2 && _rphAba === 'sem') {
     var h2 = '<div class="cd" style="border-top:3px solid var(--am)">'
       + '<div class="cd-t" style="justify-content:space-between">'
-      +   '<span>⏳ Itens que não deram pedido — ' + cpNum(ls.sem.length) + '</span>'
+      +   '<span>⏳ Reap não realizado — ' + cpNum(ls.sem.length) + '</span>'
       +   (ls.sem.length ? '<button class="btn btn-s" onclick="rphCopiar(\'sem\')">'
             + '📋 Copiar</button>' : '')
       + '</div>';
     if (!ls.sem.length) {
-      h2 += '<div style="font-size:12px;color:var(--tx2)">Todos os itens do histórico já '
-        + 'viraram pedido.</div>';
+      h2 += '<div style="font-size:12px;color:var(--tx2)">Todo o histórico já virou '
+        + 'pedido — nada em aberto.</div>';
     } else {
       h2 += '<div style="font-size:11px;color:var(--tx2);line-height:1.7;'
         + 'margin-bottom:.5rem">O <strong>status</strong> e o <strong>comentário</strong> '
