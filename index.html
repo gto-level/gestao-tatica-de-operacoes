@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '10/12 22:30';
+var GTO_BUILD = '10/12 23:15';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -31155,15 +31155,12 @@ async function rpdSalvarDec(chave, campo, valor){
   var o = _rpdDec.itens[chave] || (_rpdDec.itens[chave] = { acomp:'', conclusao:'' });
   if (campo === 'acomp') o.acomp = String(valor || '').trim();
   if (campo === 'conclusao') {
-    var v = String(valor || '').trim();
-    // apto sem acompanhamento não é apto: a regra é dele, e a tela
-    // recusa em vez de gravar pela metade
-    if (v === 'apto' && !rpdAcompDe(chave)) {
-      rpdRedesenhar('', { chave:chave, erro:'Para marcar <strong>apto</strong> é preciso '
-        + 'preencher o Nº de acompanhamento desta RC primeiro.' });
-      return;
-    }
-    o.conclusao = v;
+    // ── O ACOMPANHAMENTO VIROU OPCIONAL (10/12) ─────────────────
+    // André: "para os pedidos aptos, pode tirar a regra de colocar
+    // número de acompanhamento, deixa como opcional." Era uma trava
+    // dele mesmo, de 09/12; o campo continua aí e continua indo para
+    // a planilha — só não barra mais a conclusão.
+    o.conclusao = String(valor || '').trim();
   }
   o.em = new Date().toISOString(); o.por = cpQuem();
   var ok = await rpdGravarDec();
@@ -31662,6 +31659,106 @@ async function rpdAbrir(){
 // A tabela em que o comprador responde. O container é parâmetro
 // porque ela vive na aba Emissão de pedidos desde 10/12 — e a mesma
 // função serve a qualquer tela que precise dela.
+// ══ APROVAR E REPROVAR EM MASSA (10/12) ═════════════════════════
+//
+// André: "no card itens a consultar preciso colocar aprovação ou
+// reprovação em massa... preciso ter um selecionar tudo e marcar apto
+// ou não apto, e também a opção de escolher quais itens estão aptos —
+// exemplo 15 apto e 20 não apto."
+//
+// A seleção é só da tela (não vai para a nuvem): o que grava continua
+// sendo a conclusão de cada item, no mesmo documento de sempre. A
+// diferença é que em massa eu escrevo tudo e gravo UMA vez — item a
+// item seriam 78 gravações seguidas.
+var _rpdSel = {};
+var _rpdMassaRecado = '';   // o aviso fica ao lado dos botões, onde ele clicou
+
+function rpdSelN(a){
+  a = a || rpdAnalisar();
+  var n = 0;
+  (a.consultar || []).forEach(function(l){ if (_rpdSel[l.chave]) n++; });
+  return n;
+}
+function rpdSelLinha(chave, marcado){
+  if (marcado) _rpdSel[chave] = 1; else delete _rpdSel[chave];
+  _rpdMassaRecado = '';
+  rpdRedesenhar();
+}
+function rpdSelTodos(marcado){
+  var a = rpdAnalisar();
+  _rpdMassaRecado = '';
+  (a.consultar || []).forEach(function(l){
+    if (marcado) _rpdSel[l.chave] = 1; else delete _rpdSel[l.chave];
+  });
+  rpdRedesenhar();
+}
+// o atalho que ele mais vai usar: pegar só o que ainda não respondeu
+function rpdSelSemResposta(){
+  var a = rpdAnalisar();
+  _rpdSel = {};
+  _rpdMassaRecado = '';
+  (a.consultar || []).forEach(function(l){ if (!l.conclusao) _rpdSel[l.chave] = 1; });
+  rpdRedesenhar();
+}
+
+// v = 'apto' | 'naoapto' | '' (volta a ficar sem resposta)
+async function rpdMassa(v){
+  var a = rpdAnalisar();
+  var alvos = (a.consultar || []).filter(function(l){ return _rpdSel[l.chave]; });
+  if (!alvos.length) {
+    _rpdMassaRecado = '<span style="color:var(--am)">⚠ Marque pelo menos um item na '
+      + 'primeira coluna — ou use <strong>Selecionar tudo</strong>.</span>';
+    rpdRedesenhar();
+    return 0;
+  }
+  if (!_rpdDec.carregado) await rpdCarregarDec(true);
+  var quando = new Date().toISOString(), quem = cpQuem();
+  alvos.forEach(function(l){
+    var o = _rpdDec.itens[l.chave] || (_rpdDec.itens[l.chave] = { acomp:'', conclusao:'' });
+    o.conclusao = String(v || '').trim();
+    o.em = quando; o.por = quem;
+  });
+  var ok = await rpdGravarDec();
+  // a seleção sai do caminho depois de aplicada, senão o próximo
+  // clique mexe de novo nos mesmos itens sem ele perceber
+  _rpdSel = {};
+  var nome = v === 'apto' ? 'apto' : (v === 'naoapto' ? 'não apto' : 'sem resposta');
+  _rpdMassaRecado = ok
+    ? '<span style="color:var(--vd)">✓ ' + cpNum(alvos.length) + ' item(ns) marcados como '
+      + '<strong>' + nome + '</strong>' + (v ? ' — os cards lá em cima já mudaram' : '')
+      + '.</span>'
+    : '<span style="color:var(--vm)">✗ Mudei na tela, mas não consegui gravar: '
+      + cpEsc((_cpUltimaGravacao || {}).motivo || '') + '</span>';
+  rpdRedesenhar();
+  return alvos.length;
+}
+
+function _rpdBarraMassa(a){
+  var n = rpdSelN(a), tot = (a.consultar || []).length;
+  var bt = function(rot, v, cor){
+    return '<button class="btn btn-s" onclick="rpdMassa(\'' + v + '\')"'
+      + (n ? ' style="border-color:' + cor + ';color:' + cor + ';font-weight:700"'
+           : ' style="opacity:.55"')
+      + ' title="' + (n ? 'vale para os ' + n + ' marcados'
+                        : 'marque itens na primeira coluna') + '">' + rot + '</button>';
+  };
+  return '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;'
+    + 'background:var(--bg2);border:1.5px solid var(--brd);border-radius:9px;'
+    + 'padding:.45rem .6rem;margin-bottom:.6rem;font-size:11.5px">'
+    + '<strong style="color:' + (n ? 'var(--az)' : 'var(--tx2)') + '">'
+    +   cpNum(n) + ' de ' + cpNum(tot) + ' marcado(s)</strong>'
+    + '<button class="btn btn-s" onclick="rpdSelTodos(true)">☑ Selecionar tudo</button>'
+    + '<button class="btn btn-s" onclick="rpdSelSemResposta()">◻ Só os sem resposta</button>'
+    + (n ? '<button class="btn btn-s" onclick="rpdSelTodos(false)">✕ Limpar seleção</button>'
+         : '')
+    + '<span style="width:1px;height:18px;background:var(--brd)"></span>'
+    + bt('✔ Marcar apto', 'apto', 'var(--vd)')
+    + bt('✖ Marcar não apto', 'naoapto', 'var(--vm)')
+    + bt('↺ Voltar a sem resposta', '', 'var(--tx2)')
+    + (_rpdMassaRecado ? '<span style="margin-left:auto">' + _rpdMassaRecado + '</span>' : '')
+    + '</div>';
+}
+
 function rpdRenderConsultar(a, idBox, ativo){
   var box = document.getElementById(idBox || 'rpd-consultar');
   if (!box) return;
@@ -31679,6 +31776,7 @@ function rpdRenderConsultar(a, idBox, ativo){
     else if (l.conclusao === 'naoapto') nNao++;
   });
   var semResp = a.consultar.length - nApto - nNao;
+  var nSel = rpdSelN(a);
   var h = '<div class="cd" style="border-top:3px solid var(--am)">'
     + '<div class="cd-t" style="justify-content:space-between">'
     +   '<span>🔎 Itens a consultar — ' + cpNum(a.consultar.length) + '</span>'
@@ -31695,22 +31793,31 @@ function rpdRenderConsultar(a, idBox, ativo){
     + (_rpdErroLinha
         ? '<div class="al al-v" style="font-size:12px;margin-bottom:.5rem">✗ '
           + _rpdErroLinha.erro + '</div>' : '')
+    + _rpdBarraMassa(a)
     + '<div style="font-size:11px;color:var(--tx2);line-height:1.8;margin-bottom:.6rem">'
-    +   'Responda na coluna <strong>Conclusão</strong>. <strong>Apto</strong> move o item para '
-    +   '<em>Aptos a seguir para Reap</em>; <strong>não apto</strong> move para '
-    +   '<em>Não aptos</em> — nos dois casos o card lá em cima muda na hora, e a planilha '
-    +   'exportada sai com a classificação nova. Para marcar apto o '
-    +   '<strong>Nº de acompanhamento</strong> é obrigatório; em não apto não precisa.'
+    +   'Responda na coluna <strong>Conclusão</strong>, ou marque vários na primeira coluna '
+    +   'e use os botões acima. <strong>Apto</strong> move o item para <em>Aptos a seguir '
+    +   'para Reap</em>; <strong>não apto</strong> move para <em>Não aptos</em> — nos dois '
+    +   'casos o card lá em cima muda na hora, e a planilha exportada sai com a '
+    +   'classificação nova. O <strong>Nº de acompanhamento</strong> é opcional.'
     + '</div>'
     + '<div style="overflow:auto;max-height:520px"><table class="tb"><thead><tr>'
+    +   '<th style="width:28px"><input type="checkbox" id="rpd-sel-todos"'
+    +     (nSel && nSel === a.consultar.length ? ' checked' : '')
+    +     ' title="selecionar tudo" onchange="rpdSelTodos(this.checked)"'
+    +     ' style="cursor:pointer"></th>'
     +   '<th>RC</th><th>Item</th><th>Grupo</th><th>Motivo</th><th>Texto breve</th>'
     +   '<th>Nº acompanhamento</th><th>Conclusão</th><th>Foi para</th>'
     +   '</tr></thead><tbody>';
   a.consultar.forEach(function(l){
     var k = cpEsc(l.chave).replace(/'/g, "\\'");
-    var pode = !!String(l.acomp || '').trim();
     var falhou = _rpdErroLinha && _rpdErroLinha.chave === l.chave;
-    h += '<tr' + (falhou ? ' id="rpd-tr-erro" style="background:var(--vmc)"' : '') + '>'
+    var marcado = !!_rpdSel[l.chave];
+    h += '<tr' + (falhou ? ' id="rpd-tr-erro" style="background:var(--vmc)"'
+          : (marcado ? ' style="background:var(--azc)"' : '')) + '>'
+      + '<td><input type="checkbox"' + (marcado ? ' checked' : '')
+      +   ' onchange="rpdSelLinha(\'' + k + '\',this.checked)"'
+      +   ' style="cursor:pointer"></td>'
       + '<td style="font-weight:600">' + cpEsc(l.rc) + '</td>'
       + '<td>' + cpEsc(l.seq) + '</td>'
       + '<td>' + cpEsc(l.grupo) + '</td>'
@@ -31724,8 +31831,7 @@ function rpdRenderConsultar(a, idBox, ativo){
       +   (falhou ? 'var(--vm)' : (l.acompDash ? 'var(--vd)' : 'var(--brd)'))
       +   ';border-radius:6px"></td>'
       + '<td><select onchange="rpdSalvarDec(\'' + k + '\',\'conclusao\',this.value)"'
-      +   ' title="' + (pode ? 'conclusão do item'
-            : 'preencha o Nº de acompanhamento para poder marcar apto') + '"'
+      +   ' title="conclusão do item"'
       +   ' style="font-size:12px;padding:4px 7px;font-weight:600;border:1.5px solid '
       +   (l.conclusao === 'apto' ? 'var(--vd)'
           : (l.conclusao === 'naoapto' ? 'var(--vm)' : 'var(--brd)'))
