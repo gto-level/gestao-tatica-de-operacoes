@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '11/12 04:30';
+var GTO_BUILD = '11/12 05:20';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -15982,6 +15982,8 @@ async function acpAvaliar(data){
     o.folga = !!g.folga;
     o.fechado = !!g.fechado;
     o.fechadoEm = (g.fechado && g.fechado.em) || '';
+    // o retrato tirado na hora de fechar o dia (11/12)
+    o.congelado = (o.fechado && g.congelado) ? g.congelado : null;
     o.declaradoNeg = (g.declaradoNeg === undefined || g.declaradoNeg === null)
                        ? null : Math.round(+g.declaradoNeg || 0);
     o.distribuidos = o.emissao.total + o.abrir.distribuidos + o.neg.meta;
@@ -18044,6 +18046,8 @@ function fdpPessoaVazia(nome){
            local:(acpDe(nome) || {}).local || '', folga:!!(acpDe(nome) || {}).folga,
            fechado:!!(acpDe(nome) || {}).fechado,
            fechadoEm:((acpDe(nome) || {}).fechado || {}).em || '',
+           congelado:(!!(acpDe(nome) || {}).fechado
+             && (acpDe(nome) || {}).congelado) || null,
            declaradoNeg:null, pendentes:0, aJustificar:0, justificados:0,
            distribuidos:0, feitos:0, pct:0 };
 }
@@ -18135,7 +18139,53 @@ function fdpMetaAbrir(p){
 // distribuição do próprio dia — e a tela DIZ de onde veio o número,
 // porque são duas contas diferentes: a medição conta tudo que a pessoa
 // emitiu, a distribuição conta só o que foi distribuído para ela.
-function fdpProducaoDia(p, data){
+// ══ O DIA FECHADO NÃO MUDA MAIS (11/12) ════════════════════════
+//
+// André: "hoje, ao fechar o dia, grava um número; amanhã, devido aos
+// tratamentos que são feitos, os números dos dias passados acabam
+// sendo alterados. Exemplo: o João emitiu 10 pedidos ontem, porém 1
+// pedido foi cancelado hoje, e devido à atualização de hoje a
+// produção dele cai para 9. Isto não está certo: ao fechar o dia o
+// dash precisa gravar aquelas informações e manter esses números."
+//
+// A medição é um retrato de AGORA: ela conta o pedido que existe
+// hoje, então um pedido cancelado hoje some da conta de ontem. O
+// fechamento tira um retrato do dia e guarda — e é esse retrato que
+// vale dali em diante, para a pessoa e para o ADM.
+//
+// Só vale enquanto o dia está fechado: se o dia for reaberto, os
+// números voltam a ser os da medição.
+function fdpCongeladoDe(nome, dia){
+  var k = cpNormNome(nome);
+  var g = ((_acpSemana || {})[dia] || {})[k];
+  if (!g && dia === acpDataSel()) g = acpDe(nome);
+  return (g && g.fechado && g.congelado) ? g.congelado : null;
+}
+function fdpEmitidosFiel(nome, dia){
+  var c = fdpCongeladoDe(nome, dia);
+  return c ? Math.max(0, Math.round(+c.emitidos || 0)) : fdpEmitidosDia(nome, dia);
+}
+
+// O retrato que o fechamento guarda.
+function fdpRetrato(p, data){
+  var prod = fdpProducaoDia(p, data, true);
+  var decl = (p.abrir && p.abrir.declarou) ? (+p.abrir.declarado || 0) : null;
+  var negFeito = (p.declaradoNeg === null || p.declaradoNeg === undefined)
+    ? p.neg.feito : Math.max(p.neg.feito, p.declaradoNeg);
+  return { emitidos:prod.n, mem:prod.mem || 0, fonte:prod.fonte || '',
+           metaPedidos:fdpMetaPedidos(p.nome),
+           abrirMeta:fdpMetaAbrir(p), abrirFeito:(decl === null ? 0 : decl),
+           negMeta:p.neg.meta || 0, negFeito:negFeito,
+           data:data, em:new Date().toISOString(), por:cpQuem() };
+}
+
+function fdpProducaoDia(p, data, aoVivo){
+  // dia fechado: vale o retrato, não a medição de agora
+  if (!aoVivo && p && p.congelado) {
+    return { n: Math.max(0, Math.round(+p.congelado.emitidos || 0)),
+             mem: Math.max(0, Math.round(+p.congelado.mem || 0)),
+             fonte: 'fechamento do dia', congelado:true };
+  }
   var ate = fdpMedicaoAte();
   if (ate && String(data) <= String(ate)) {
     return { n: (p && p.emitidosDia) || 0, fonte:'medição',
@@ -18286,7 +18336,9 @@ function fdpAbertoHtml(qual, nome){
 // dia sem abertura deixou de ser falta.
 function fdpRegua(p, data){
   if (!p) return { itens:[], bateu:true, falhas:[] };
-  var metaPed = fdpMetaPedidos(p.nome);
+  var metaPed = (p.congelado && p.congelado.metaPedidos !== undefined)
+    ? Math.max(0, Math.round(+p.congelado.metaPedidos || 0))
+    : fdpMetaPedidos(p.nome);
   var prod = fdpProducaoDia(p, data || acpDataSel());
   var metaAbr = fdpMetaAbrir(p);
   var decl = (p.abrir && p.abrir.declarou) ? (+p.abrir.declarado || 0) : null;
@@ -18310,6 +18362,10 @@ function fdpRegua(p, data){
   // Então as duas linhas são fixas. Sem distribuição hoje a meta é 0 e
   // nada é cobrado — o campo existe só para a pessoa informar o que fez
   // do que já estava na mão. A conta continua sendo da SEMANA.
+  if (p.congelado) {
+    metaAbr = Math.max(0, Math.round(+p.congelado.abrirMeta || 0));
+    decl = Math.max(0, Math.round(+p.congelado.abrirFeito || 0));
+  }
   itens.push({ k:'abrir', rot:'Abertura de PATEC', meta:metaAbr,
     feito: decl === null ? 0 : decl, bateu:true, cobra:false, semDist:!metaAbr,
     nota: metaAbr
@@ -18319,9 +18375,14 @@ function fdpRegua(p, data){
                        : 'informado de demanda dos dias anteriores · conta na semana') });
   var _negFeito = (p.declaradoNeg === null || p.declaradoNeg === undefined)
                     ? p.neg.feito : Math.max(p.neg.feito, p.declaradoNeg);
-  itens.push({ k:'neg', rot:'Negociação', meta:p.neg.meta, feito:_negFeito,
-    bateu:true, cobra:false, semDist:!p.neg.meta,
-    nota: p.neg.meta
+  var _negMeta = p.neg.meta;
+  if (p.congelado) {
+    _negFeito = Math.max(0, Math.round(+p.congelado.negFeito || 0));
+    _negMeta  = Math.max(0, Math.round(+p.congelado.negMeta || 0));
+  }
+  itens.push({ k:'neg', rot:'Negociação', meta:_negMeta, feito:_negFeito,
+    bateu:true, cobra:false, semDist:!_negMeta,
+    nota: _negMeta
       ? 'o que foi distribuído hoje · contabilizada na semana'
       : ((p.declaradoNeg === null || p.declaradoNeg === undefined)
            ? 'sem distribuição hoje — informe se negociou algo que já estava com você'
@@ -18461,6 +18522,9 @@ async function fdpFechar(){
       + 'falta: <strong>' + cpEsc(faltas.join(' · ')) + '</strong>.</div>';
     return;
   }
+  // o retrato ANTES do fechado: a régua ainda está lendo a medição de
+  // hoje, que é o número que ele fez hoje
+  await acpSalvarCampo(eu, 'congelado', fdpRetrato(p, acpDataSel()));
   await acpSalvarCampo(eu, 'fechado', { em:new Date().toISOString(), por:cpQuem() });
   await fdpRender();
 }
@@ -18980,8 +19044,8 @@ function fdpHtmlSemana(p, data){
   };
   var tot = 0, cobrados = 0;
   var cel = dias.map(function(d){
-    var n = fdpEmitidosDia(p.nome, d);
-    var conta = !!(ate && d <= ate);
+    var n = fdpEmitidosFiel(p.nome, d);
+    var conta = !!(ate && d <= ate) || !!fdpCongeladoDe(p.nome, d);
     if (conta) { tot += n; cobrados++; }
     var est = (d === data) ? 'border:2px solid var(--azm);' : 'border:1.5px solid var(--brd);';
     if (!conta) est += 'color:var(--tx2);background:var(--cin)';
@@ -19188,6 +19252,15 @@ async function fdpRender(){
       + '<div style="font-size:11px;color:var(--tx2);line-height:1.7;margin-bottom:.7rem">'
       + 'Bateu as três? O dia fecha sem justificativa. Faltou alguma? Aí sim o motivo e o '
       + 'texto embaixo passam a ser obrigatórios.</div>'
+      + (p.congelado
+          ? '<div class="al al-v" style="font-size:11.5px;margin-bottom:.7rem">🔒 '
+            + 'Estes números são os do <strong>momento em que você fechou o dia</strong>'
+            + (p.congelado.em ? ' (' + cpDataBR(String(p.congelado.em).slice(0, 10)) + ' às '
+                + cpEsc(new Date(p.congelado.em).toLocaleTimeString('pt-BR',
+                    { hour:'2-digit', minute:'2-digit' })) + ')' : '')
+            + ' e não mudam mais. Um pedido cancelado depois não tira o que você fez '
+            + 'naquele dia.</div>'
+          : '')
       + '<div style="overflow:auto"><table><thead><tr><th>Cobrança</th>'
       + '<th style="text-align:right">Meta</th><th style="text-align:right">Você fez</th>'
       + '<th>Situação</th><th>Observação</th></tr></thead><tbody>';
