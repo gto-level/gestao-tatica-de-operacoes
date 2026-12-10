@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '11/12 00:05';
+var GTO_BUILD = '11/12 01:10';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -14330,6 +14330,7 @@ function cpLerMedicao(linhas, dataAlvo, cortarEliminados){
             linhasDoDia:[], cabecalhoCompleto:[], feitosBarrados:0,
             comCodigo:0, feitosComCodigo:0, cortouEliminados: !!cortarEliminados,
             cockpit:[], cockpitTotal:0, cockpitEmLib:0, memorizados:[], memorizadosTotal:0,
+            itensFeitos:[],
             convMapa:{}, convTotal:{ mem:0, emi:0, lib:0, aguard:0, rej:0, outro:0 },
             convVelhas:0, convDesde:'',
             rejMed:{}, rejMedTotal:0, donoPedido:{},
@@ -14852,6 +14853,17 @@ function cpLerMedicao(linhas, dataAlvo, cortarEliminados){
       else if (st === 'emitido') { oB.emitido++; r.emitido++; }
       else { r.outros++; continue; }
       oB.total++;
+      // ── DE ONDE VEIO CADA PEDIDO FEITO (11/12) ─────────────────
+      // André: "do que foi feito quero saber o quanto representa do
+      // mapa e quanto representa do reaproveitamento." A medição não
+      // diz a origem; quem diz é a chave RC+item, confrontada com o
+      // lote do Reaproveitamento. Guardo só RC e item — a conta é
+      // feita logo depois do upload e o que fica gravado são dois
+      // números.
+      if (iRc !== -1 && r.itensFeitos.length < 20000) {
+        r.itensFeitos.push({ rc:String(lb[iRc] == null ? '' : lb[iRc]).trim(),
+                             item:iIt === -1 ? '' : String(lb[iIt] == null ? '' : lb[iIt]).trim() });
+      }
     }
   }
 
@@ -14892,6 +14904,49 @@ function cpLerMedicao(linhas, dataAlvo, cortarEliminados){
     }
   }
   return r;
+}
+
+// ══ DO QUE FOI FEITO: QUANTO É MAPA, QUANTO É REAP (11/12) ══════
+//
+// André: "pedidos feitos até agora — do que foi feito quero saber o
+// quanto representa do mapa e quanto representa do reaproveitamento."
+//
+// A medição não diz a origem do pedido. Quem diz é a chave RC+item:
+// se ela está no lote carregado no Reaproveitamento, o pedido é de
+// reap; o resto é mapa. Por isso a conta depende do lote estar
+// carregado — sem ele eu não divido nada, em vez de dizer "100% mapa"
+// e deixar parecer que ninguém fez reaproveitamento.
+function cpFeitoDet(o){
+  var d = o || {};
+  return { total:Math.max(0, Math.round(+d.total || 0)),
+           reap: Math.max(0, Math.round(+d.reap  || 0)),
+           mapa: Math.max(0, Math.round(+d.mapa  || 0)),
+           lote: String(d.lote || ''), semBase: !!d.semBase };
+}
+
+async function cpClassificarFeitos(med){
+  var o = { total:0, reap:0, mapa:0, lote:'', semBase:false };
+  try {
+    var itens = (med && med.itensFeitos) || [];
+    o.total = itens.length;
+    if (!o.total) return o;
+    if (typeof rpdChaveDe !== 'function') { o.semBase = true; return o; }
+    if (typeof rpdCarregarBase === 'function'
+        && !(_rpdReap && _rpdReap.linhas && _rpdReap.linhas.length)) {
+      try { await rpdCarregarBase(); } catch (e1) {}
+    }
+    var set = {}, n = 0;
+    ((_rpdReap && _rpdReap.linhas) || []).forEach(function(l){
+      if (l.chave && !set[l.chave]) { set[l.chave] = 1; n++; }
+    });
+    o.lote = (_rpdReap && _rpdReap.lote) || '';
+    if (!n) { o.semBase = true; return o; }
+    itens.forEach(function(i){
+      var ch = rpdChaveDe(i.rc, i.item);
+      if (ch && set[ch]) o.reap++; else o.mapa++;
+    });
+  } catch (e) { console.warn('cpClassificarFeitos:', e); o.semBase = true; }
+  return o;
 }
 
 // ── upload ────────────────────────────────────────────────────────
@@ -15101,6 +15156,7 @@ async function cpHandleUpload(file){
     _cpDia.memorizado  = tt.memorizado;     // a conta, já sem quem está fora
     _cpDia.emitido     = tt.emitido;
     _cpDia.total       = tt.total;
+    _cpDia.feitoDet    = await cpClassificarFeitos(med);
     _cpDia.outros      = med.outros;
     _cpDia.arquivo     = file.name;
     _cpDia.atualizadoEm = new Date().toISOString();
@@ -15153,11 +15209,46 @@ function cpTextoLeitura(med, data){
 }
 
 // ── estado e persistência ─────────────────────────────────────────
+// ── DE ONDE VEM CADA POSSIBILIDADE (11/12) ───────────────────────
+// André: "no Controle de Pedidos quero adicionar 4 cards: total mapa,
+// total emitir pedido PATEC, total emitir pedido PATEC manual e total
+// reaproveitamento."
+//
+// É a mesma conta que já virava o número das POSSIBILIDADES DE PEDIDO
+// (as quatro filas de emissão da distribuição) — só que agora o
+// detalhe fica guardado no dia, em vez de virar um total só e sumir.
+// "Total mapa" é a fila Emitir Pedido; o percentual de mapa que ele
+// pediu soma as três do MAPA e deixa o reaproveitamento à parte.
+var CP_POSS_FILAS = [
+  { k:'emitir',   rot:'TOTAL MAPA',                        mapa:true },
+  { k:'patec',    rot:'TOTAL EMITIR PEDIDO PATEC',         mapa:true },
+  { k:'patecman', rot:'TOTAL EMITIR PEDIDO PATEC MANUAL',  mapa:true },
+  { k:'reap',     rot:'TOTAL REAPROVEITAMENTO',            mapa:false }
+];
+function cpPossDetZero(){ return { emitir:0, patec:0, patecman:0, reap:0 }; }
+function cpPossDet(o){
+  var z = cpPossDetZero(), d = o || {};
+  Object.keys(z).forEach(function(k){ z[k] = Math.max(0, Math.round(+d[k] || 0)); });
+  return z;
+}
+function cpPossDetTotal(o){
+  var d = cpPossDet(o), n = 0;
+  Object.keys(d).forEach(function(k){ n += d[k]; });
+  return n;
+}
+function cpPossMapa(o){
+  var d = cpPossDet(o);
+  return d.emitir + d.patec + d.patecman;
+}
+
 function cpDiaVazio(data){
   var ult = _cpHist && _cpHist.length ? _cpHist[0] : null;   // herda os números do último dia
   return { data:data,
            possibilidades: ult ? (+ult.possibilidades || 0) : 0,
            meta:           ult ? (+ult.meta || 0) : 0,
+           possDet: cpPossDet(ult ? ult.possDet : null),
+           // o feito é do dia: nada a herdar do dia anterior
+           feitoDet: cpFeitoDet(null),
            compradores:[], itensMem:[], memorizado:0, emitido:0, total:0, outros:0,
            arquivo:'', atualizadoEm:'', atualizadoPor:'' };
 }
@@ -15210,6 +15301,9 @@ async function cpSalvarDia(){
     await db.collection(CP_COL).doc(d.data).set({
       data: d.data,
       possibilidades: +d.possibilidades || 0,
+      // a gravação é por lista de campos: o que não está aqui não vai
+      possDet: cpPossDet(d.possDet),
+      feitoDet: cpFeitoDet(d.feitoDet),
       meta: +d.meta || 0,
       compradores: (d.compradores || []).map(function(c){
         return { nome:c.nome, memorizado:+c.memorizado||0, emitido:+c.emitido||0, total:+c.total||0 };
@@ -15243,6 +15337,7 @@ async function cpCarregarDia(data){
       var d = doc.data() || {};
       _cpDia = { data:data,
                  possibilidades:+d.possibilidades||0, meta:+d.meta||0,
+                 possDet:cpPossDet(d.possDet), feitoDet:cpFeitoDet(d.feitoDet),
                  compradores:d.compradores||[], itensMem:d.itensMem||[],
                  memorizado:+d.memorizado||0,
                  emitido:+d.emitido||0, total:+d.total||0, outros:+d.outros||0,
@@ -15267,6 +15362,7 @@ async function cpCarregarHistorico(){
       var d = doc.data() || {};
       var t = cpTotais(d.compradores);   // reconta sem quem está fora
       out.push({ data:d.data || doc.id, possibilidades:+d.possibilidades||0, meta:+d.meta||0,
+                 possDet:cpPossDet(d.possDet), feitoDet:cpFeitoDet(d.feitoDet),
                  compradores:d.compradores||[],
                  memorizado:t.memorizado, emitido:t.emitido, total:t.total,
                  atualizadoEm:d.atualizadoEm||'' });
@@ -15353,6 +15449,15 @@ function cpMedidor(rot, feito, alvo, sufixo){
     + '</div></div>';
 }
 
+// a mesma linha nos dois cards: quanto é mapa, quanto é reap
+function _cpLinhaMix(nMapa, nReap, total){
+  if (!total) return '';
+  return '<div style="margin-top:2px">'
+    + '<strong style="color:var(--az)">' + cpPctTxt(cpPct(nMapa, total)) + '</strong> mapa'
+    + ' · <strong style="color:var(--vd)">' + cpPctTxt(cpPct(nReap, total)) + '</strong>'
+    + ' reaproveitamento</div>';
+}
+
 function cpRender(){
   var box = document.getElementById('cp-painel');
   if (!box) return;
@@ -15362,6 +15467,8 @@ function cpRender(){
   var feito = tt.total, meta = +d.meta || 0, poss = +d.possibilidades || 0;
   var faltaMeta = Math.max(0, meta - feito), faltaPoss = Math.max(0, poss - feito);
   var pctMeta = cpPct(feito, meta), pctPoss = cpPct(feito, poss);
+  var det = cpPossDet(d.possDet), detTotal = cpPossDetTotal(det), nMapa = cpPossMapa(det);
+  var fd = cpFeitoDet(d.feitoDet);
 
   var chip = sit === 'andamento'
     ? '<span style="font-size:10px;font-weight:700;color:var(--am);background:var(--amc);border:1px solid var(--am);border-radius:20px;padding:2px 9px">EM ANDAMENTO</span>'
@@ -15388,10 +15495,17 @@ function cpRender(){
   }
 
   h += '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:.75rem;margin-bottom:1.1rem">'
-    + card('POSSIBILIDADES DE PEDIDO', cpNum(poss), 'tudo que dá para pedir hoje')
+    + card('POSSIBILIDADES DE PEDIDO', cpNum(poss), 'tudo que dá para pedir hoje'
+        + (detTotal ? _cpLinhaMix(nMapa, det.reap, detTotal) : ''))
     + card('META DA EQUIPE', cpNum(meta), cpPctTxt(cpPct(meta, poss)) + ' das possibilidades')
     + card('FEITOS ATÉ AGORA', cpNum(feito),
-        cpNum(tt.memorizado) + ' memorizados · ' + cpNum(tt.emitido) + ' emitidos',
+        cpNum(tt.memorizado) + ' memorizados · ' + cpNum(tt.emitido) + ' emitidos'
+        + (fd.total && !fd.semBase
+            ? _cpLinhaMix(fd.mapa, fd.reap, fd.total)
+            : (feito
+                ? '<div style="margin-top:2px;color:var(--am)">sem o lote do '
+                  + 'Reaproveitamento carregado, não dá para dizer o que é mapa</div>'
+                : '')),
         feito >= meta && meta ? 'ok' : '')
     + card('FALTA PARA A META', cpNum(faltaMeta),
         faltaMeta ? 'faltam ' + cpPctTxt(1 - pctMeta) + ' da meta' : 'meta batida',
@@ -15399,6 +15513,39 @@ function cpRender(){
     + card('FALTA PARA AS POSSIBILIDADES', cpNum(faltaPoss),
         faltaPoss ? 'faltam ' + cpPctTxt(1 - pctPoss) + ' do total' : 'tudo pedido')
     + '</div>';
+
+  // ── de onde vêm as possibilidades do dia (11/12) ──────────────
+  h += '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));'
+    + 'gap:.75rem;margin-bottom:1.1rem">'
+    + CP_POSS_FILAS.map(function(f){
+        return card(f.rot, detTotal ? cpNum(det[f.k]) : '—',
+          detTotal ? cpPctTxt(cpPct(det[f.k], detTotal)) + ' das possibilidades'
+                   : 'sem distribuição aplicada');
+      }).join('')
+    + '</div>'
+    + (detTotal
+        ? '<div style="font-size:10.5px;color:var(--tx2);margin-bottom:1rem;line-height:1.7">'
+          + 'As quatro filas vêm da <strong>distribuição aplicada na simulação</strong> — '
+          + 'só o que foi distribuído entra. <strong>Mapa</strong> é a soma de Total mapa + '
+          + 'PATEC + PATEC manual: <strong>' + cpNum(nMapa) + '</strong> de '
+          + cpNum(detTotal) + ', e é esse o percentual do card '
+          + '<strong>Possibilidades de pedido</strong>.'
+          + (fd.total && !fd.semBase
+              ? ' Já o do card <strong>Feitos até agora</strong> é do que foi feito: '
+                + '<strong>' + cpNum(fd.reap) + '</strong> de ' + cpNum(fd.total)
+                + ' estão no lote ' + (fd.lote ? cpEsc(fd.lote) + ' ' : '')
+                + 'do Reaproveitamento (pela chave RC+item); o resto conta como mapa.'
+              : '')
+          + (detTotal !== poss
+              ? ' <span style="color:var(--am)">⚠ A soma das filas (' + cpNum(detTotal)
+                + ') está diferente das POSSIBILIDADES DE PEDIDO (' + cpNum(poss)
+                + '), que foram digitadas na mão — os percentuais aqui são sobre as '
+                + 'filas.</span>'
+              : '')
+          + '</div>'
+        : '<div style="font-size:10.5px;color:var(--tx2);margin-bottom:1rem">'
+          + 'Estes quatro são preenchidos sozinhos quando você aplica a distribuição na '
+          + 'simulação do MAPA — por isso ainda estão em branco neste dia.</div>');
 
   h += cpMedidor('Meta da equipe', feito, meta, 'para bater a meta');
   h += cpMedidor('Possibilidades do dia', feito, poss, 'para fechar as possibilidades');
@@ -37180,6 +37327,8 @@ async function mdReplicarPossibilidades(res, data){
     if (!_cpDia || _cpDia.data !== data) { r.erro = 'não consegui abrir o dia ' + data; return r; }
     r.antes = +_cpDia.possibilidades || 0;
     _cpDia.possibilidades = c.total;
+    // e o detalhe por fila, que alimenta os quatro cards novos
+    _cpDia.possDet = cpPossDet(c.por);
     _cpDia.atualizadoEm = new Date().toISOString();
     _cpDia.atualizadoPor = cpQuem();
     r.ok = await cpSalvarDia();
