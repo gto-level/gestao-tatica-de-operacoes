@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '10/12 23:15';
+var GTO_BUILD = '11/12 00:05';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -32079,6 +32079,8 @@ async function rpeAbrir(){
       await rjCarregarPedIx();
       if (typeof gpPedidoIxLimpar === 'function') gpPedidoIxLimpar();
     }
+    // e a Q18 do Montar base, que alimenta a coluna AN do modelo
+    if (typeof q18pCarregar === 'function' && !rpdQ18Pronta()) await q18pCarregar();
   } catch (e) { console.warn('rpeAbrir:', e); }
   rpeRender();
 }
@@ -32445,22 +32447,48 @@ var RPD_MODELO_COLS = [
   { t:'RETORNO',               wch:14, v:function(x){ return ''; } }
 ];
 
+// ══ A COLUNA AN (Q18) DO MODELO (10/12) ═════════════════════════
+//
+// André: "a coluna AN (Q18) que a gente exporta para a equipe fazer os
+// pedidos precisa puxar os dados do Montar base · Q18 — fornecedor
+// impedido. Pegue o Código SAP (coluna AA da planilha da plataforma
+// REAP) e confronte com a planilha da Q18 (coluna A, COD SAP AJUST),
+// trazendo a informação da coluna C (justificativa)."
+//
+// Antes eu chamava o mdxQ18, que é do MAPA: ele espera a LINHA CRUA da
+// planilha do MAPA (it.bruto) para achar o código SAP na coluna certa
+// daquela aba. Aqui não existe linha do MAPA nenhuma, então ele
+// devolvia vazio sempre — a coluna AN saía em branco para todo mundo.
+// Agora o confronto é direto: código SAP da linha do REAP contra a
+// chave da Q18, que já normaliza zeros à esquerda e o ".0" do Excel.
+function rpdQ18De(sap){
+  try {
+    if (typeof q18pInfo !== 'function') return '';
+    var i = q18pInfo(sap);
+    if (!i) return '';
+    return i.j || 'Impedido';
+  } catch (e) { return ''; }
+}
+function rpdQ18Pronta(){
+  return !!Object.keys((_q18Ped && _q18Ped.ids) || {}).length;
+}
+
 function rpdMontarModeloReap(){
   var a = rpdAnalisar();
   if (!a.ok) return null;
   var aptos = rpdLinhasDoFiltro(a, 'apto');
   _rpdMapaIx = null;
   var dados = (_rpdDados && _rpdDados.porChave) || {};
-  var semMapa = 0, semResp = 0;
+  var semMapa = 0, semResp = 0, nQ18 = 0, semSap = 0;
   var aoa = [RPD_MODELO_COLS.map(function(c){ return c.t; })];
   aptos.forEach(function(l){
     var m = rpdDoMapa(l.chave);
     var resp = rpdRespMapa(l.chave, l.rc, l.seq);
     if (!m) semMapa++;
     if (!resp) semResp++;
-    var q18 = '';
-    try { q18 = mdxQ18 ? (mdxQ18({ idSapForn:l.sap, forn:l.forn }) || '') : ''; }
-    catch (e) { q18 = ''; }
+    var q18 = rpdQ18De(l.sap);
+    if (q18) nQ18++;
+    if (!String(l.sap || '').trim()) semSap++;
     var x = { l:l, d:dados[l.chave] || {}, resp:String(_rpdDist.itens[l.chave] || '')
                 .toUpperCase(),
               analista:(m && (m.statusArquivo || mdStatusNome(m.statusChave))) || '',
@@ -32472,6 +32500,8 @@ function rpdMontarModeloReap(){
   ws['!autofilter'] = { ref: XLSX.utils.encode_range({
     s:{ r:0, c:0 }, e:{ r:Math.max(1, aoa.length) - 1, c:RPD_MODELO_COLS.length - 1 } }) };
   return { ws:ws, n:aptos.length, semMapa:semMapa, semResp:semResp,
+           q18:nQ18, semSap:semSap, q18Pronta:rpdQ18Pronta(),
+           q18Base:(_q18Ped && _q18Ped.arquivo) || '',
            semDono:aptos.filter(function(l){ return !_rpdDist.itens[l.chave]; }).length };
 }
 
@@ -32493,8 +32523,21 @@ function rpdExportarModelo(){
       + (m.semMapa ? ' <span style="color:var(--am)">· ' + cpNum(m.semMapa)
           + ' sem analista do MAPA (suba o MAPA do dia)</span>' : '')
       + (m.semResp ? ' <span style="color:var(--am)">· ' + cpNum(m.semResp)
-          + ' sem responsável no mapa</span>' : ''));
-    return { arquivo:nome, n:m.n };
+          + ' sem responsável no mapa</span>' : '')
+      // a Q18 precisa aparecer mesmo quando dá zero: coluna AN vazia
+      // por falta de base é diferente de coluna AN vazia porque
+      // nenhum fornecedor está impedido
+      + (!m.q18Pronta
+          ? ' <span style="color:var(--am)">· <strong>coluna AN (Q18) em branco</strong>: '
+            + 'a base Q18 — Fornecedor impedido não está carregada; suba-a no Montar '
+            + 'base</span>'
+          : (m.q18
+              ? ' <span style="color:var(--vm)">· <strong>' + cpNum(m.q18)
+                + '</strong> com fornecedor impedido na coluna AN</span>'
+              : ' <span style="color:var(--vd)">· nenhum fornecedor impedido na Q18</span>'))
+      + (m.q18Pronta && m.semSap ? ' <span style="color:var(--am)">· ' + cpNum(m.semSap)
+          + ' sem código SAP para confrontar</span>' : ''));
+    return { arquivo:nome, n:m.n, q18:m.q18, semSap:m.semSap, q18Pronta:m.q18Pronta };
   } catch (e) {
     alert('Não consegui exportar: ' + (e && e.message ? e.message : e));
     return null;
@@ -34230,7 +34273,9 @@ async function mdQ18Upload(file){
     }
   }
   var ids = {};
-  r.itens.forEach(function(i){ ids[i.k] = { cod:i.cod, nome:i.nome }; });
+  // a justificativa (coluna C) vai junto: é ela que a coluna AN do
+  // MAPA_REAPROVEITAMENTO leva, palavra por palavra
+  r.itens.forEach(function(i){ ids[i.k] = { cod:i.cod, nome:i.nome, j:i.just || '' }; });
   _q18Ped = { ids:ids, total:r.lidas, impedidos:r.impedidos, arquivo:file.name,
               atualizadoEm:new Date().toISOString(), atualizadoPor:cpQuem(),
               porJust:r.porJust, posUsadas:r.posUsadas, cabecalho:cabArq };
@@ -34243,7 +34288,9 @@ async function q18pGravar(itens){
     var chunks = Math.ceil(itens.length / Q18P_CHUNK) || 1;
     for (var c = 0; c < chunks; c++) {
       await db.collection('config').doc('q18p_' + c)
-        .set({ itens:itens.slice(c * Q18P_CHUNK, (c + 1) * Q18P_CHUNK) });
+        .set({ itens:itens.slice(c * Q18P_CHUNK, (c + 1) * Q18P_CHUNK)
+          .map(function(i){
+            return { k:i.k, cod:i.cod, nome:i.nome, j:i.just || i.j || '' }; }) });
     }
     await db.collection('config').doc('q18p_meta').set({
       arquivo:_q18Ped.arquivo, total:_q18Ped.total, impedidos:_q18Ped.impedidos,
@@ -34269,7 +34316,9 @@ async function q18pCarregar(){
     res.forEach(function(doc){
       if (!doc || !doc.exists) return;
       ((doc.data() || {}).itens || []).forEach(function(i){
-        if (i && i.k) ids[i.k] = { cod:i.cod, nome:i.nome };
+        // base gravada antes de 10/12 não tem a justificativa: ali só
+        // entra "Impedido" mesmo, que é o único caso que a Q18 guarda
+        if (i && i.k) ids[i.k] = { cod:i.cod, nome:i.nome, j:i.j || i.just || '' };
       });
     });
     _q18Ped = { ids:ids, total:+d.total || 0, impedidos:+d.impedidos || 0,
