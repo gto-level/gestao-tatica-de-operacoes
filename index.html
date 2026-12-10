@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '11/12 05:20';
+var GTO_BUILD = '11/12 06:05';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -24898,7 +24898,19 @@ function rphExcel(){
 }
 
 // ── a tela do histórico ────────────────────────────────────────
+// 11/12 — André: "dentro de reaproveitamento histórico preciso criar
+// duas abas: a primeira, itens emitidos; a outra, o que não deu
+// pedido." Então as duas listas deixam de ficar uma embaixo da outra:
+// cada uma na sua aba, com o número no próprio botão.
 var RPH_LISTA_MAX = 600;
+var _rphAba = 'emitidos';
+
+function rphAbaSel(k){
+  _rphAba = (k === 'sem') ? 'sem' : 'emitidos';
+  rphRender();
+  var el = document.getElementById(_rphAba === 'sem' ? 'rph-sem' : 'rph-emitidos');
+  if (el) { try { el.scrollIntoView({ behavior:'smooth', block:'nearest' }); } catch (e) {} }
+}
 
 function rphRender(recado){
   var topo = document.getElementById('rph-topo');
@@ -24929,6 +24941,14 @@ function rphRender(recado){
           return cpEsc(k) + ' <strong>' + cpNum(lotes[k]) + '</strong>'; }).join(' · ') : '')
     + '</div>'
     + (recado ? '<div style="font-size:11.5px;margin-top:.5rem">' + recado + '</div>' : '')
+    + '<div class="stabs" style="margin-top:.8rem;margin-bottom:0">'
+    +   '<button class="stab' + (_rphAba === 'emitidos' ? ' active' : '') + '"'
+    +     ' onclick="rphAbaSel(\'emitidos\')">✅ Itens emitidos ('
+    +     cpNum(ls.com.length) + ')</button>'
+    +   '<button class="stab' + (_rphAba === 'sem' ? ' active' : '') + '"'
+    +     ' onclick="rphAbaSel(\'sem\')">⏳ Não deu pedido ('
+    +     cpNum(ls.sem.length) + ')</button>'
+    + '</div>'
     + (_rph.atualizadoEm
         ? '<div style="font-size:10.5px;color:var(--tx2);margin-top:.4rem">Última gravação em '
           + cpDataBR(String(_rph.atualizadoEm).slice(0, 10))
@@ -24938,7 +24958,8 @@ function rphRender(recado){
 
   // ── card 1: os que viraram pedido ────────────────────────────
   var box1 = document.getElementById('rph-emitidos');
-  if (box1) {
+  if (box1) box1.style.display = (_rphAba === 'emitidos') ? 'block' : 'none';
+  if (box1 && _rphAba === 'emitidos') {
     var h = '<div class="cd" style="border-top:3px solid var(--vd)">'
       + '<div class="cd-t" style="justify-content:space-between">'
       +   '<span>✅ Itens emitidos — ' + cpNum(ls.com.length) + '</span>'
@@ -24972,7 +24993,8 @@ function rphRender(recado){
 
   // ── card 2: os que não deram pedido ──────────────────────────
   var box2 = document.getElementById('rph-sem');
-  if (box2) {
+  if (box2) box2.style.display = (_rphAba === 'sem') ? 'block' : 'none';
+  if (box2 && _rphAba === 'sem') {
     var h2 = '<div class="cd" style="border-top:3px solid var(--am)">'
       + '<div class="cd-t" style="justify-content:space-between">'
       +   '<span>⏳ Itens que não deram pedido — ' + cpNum(ls.sem.length) + '</span>'
@@ -24983,7 +25005,11 @@ function rphRender(recado){
       h2 += '<div style="font-size:12px;color:var(--tx2)">Todos os itens do histórico já '
         + 'viraram pedido.</div>';
     } else {
-      h2 += '<div style="overflow:auto;max-height:520px"><table class="tb"><thead><tr>'
+      h2 += '<div style="font-size:11px;color:var(--tx2);line-height:1.7;'
+        + 'margin-bottom:.5rem">O <strong>status</strong> e o <strong>comentário</strong> '
+        + 'já vêm preenchidos do card <strong>Reaproveitamento</strong> da Governança — '
+        + 'é o mesmo dado, mudar aqui muda lá.</div>'
+        + '<div style="overflow:auto;max-height:520px"><table class="tb"><thead><tr>'
         + '<th>Comprador</th><th>Lote</th><th>RC</th><th>Item</th><th>Status</th>'
         + '<th>Comentário</th></tr></thead><tbody>';
       ls.sem.slice(0, RPH_LISTA_MAX).forEach(function(x){
