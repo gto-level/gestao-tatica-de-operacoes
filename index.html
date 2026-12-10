@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '11/12 02:30';
+var GTO_BUILD = '11/12 04:30';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -3214,6 +3214,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--azm);box
           <button class="stab" id="cp-sub-btn-acomp" onclick="cpSubTab('acomp',this)">✅ Acompanhamento</button>
           <button class="stab" id="cp-sub-btn-reapd" onclick="cpSubTab('reapd',this)">♻️ Reaproveitamento · Dangelo</button>
           <button class="stab" id="cp-sub-btn-reape" onclick="cpSubTab('reape',this)">📦 Reaproveitamento · Emissão de pedidos</button>
+          <button class="stab" id="cp-sub-btn-reaph" onclick="cpSubTab('reaph',this)">🗂️ Reaproveitamento · Histórico</button>
           <!-- 14/11: as duas saíram da barra. O que elas respondem — do que
                foi distribuído, quanto já andou — está na Governança ›
                Monitoramento, com período livre em vez de um dia só. Os
@@ -3828,6 +3829,12 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--azm);box
           <div id="rpe-consultar"></div>
           <div id="rpe-dist"></div>
         </div><!-- /cp-sub-reape -->
+
+        <div id="cp-sub-reaph" style="display:none">
+          <div id="rph-topo"></div>
+          <div id="rph-emitidos"></div>
+          <div id="rph-sem"></div>
+        </div><!-- /cp-sub-reaph -->
 
 
       </div>
@@ -20090,7 +20097,7 @@ function mbRender(){
 
 function cpSubTab(qual, btn){
   ['base','pedidos','mapa','acomp','ctrlpatec','ctrlneg','statusb','rejeite','monitor',
-   'reapd','reape'].forEach(function(k){
+   'reapd','reape','reaph'].forEach(function(k){
     var el = document.getElementById('cp-sub-' + k);
     if (el) el.style.display = (qual === k) ? 'block' : 'none';
     var b = document.getElementById('cp-sub-btn-' + k);
@@ -20115,6 +20122,7 @@ function cpSubTab(qual, btn){
   if (qual === 'monitor')   monAbrir();
   if (qual === 'reapd')     rpdAbrir();
   if (qual === 'reape')     rpeAbrir();
+  if (qual === 'reaph')     rphAbrir();
 }
 
 function apDataSel(){
@@ -22053,7 +22061,9 @@ var GOV_CARDS = [
   { chave:'statusb',    nome:'Status B',                    cor:'var(--am)',  fundo:'var(--amc)', proprio:true },
   { chave:'memorizados',nome:'Itens memorizados',            cor:'var(--azm)', fundo:'var(--azc)', proprio:true },
   // 02/12 — o desfecho dos itens que o Status B concluiu como PATEC
-  { chave:'sbpatec',    nome:'Status B - Tratativa PATEC',  cor:'var(--azm)', fundo:'var(--azc)', proprio:true }
+  { chave:'sbpatec',    nome:'Status B - Tratativa PATEC',  cor:'var(--azm)', fundo:'var(--azc)', proprio:true },
+  // 11/12 — o acompanhamento dos aptos do reaproveitamento
+  { chave:'reap',       nome:'Reaproveitamento',            cor:'var(--vd)',  fundo:'var(--vdc)', proprio:true }
 ];
 // Os cards que vêm do MAPA — são os que passam pela distribuição e,
 // por isso, têm dono e número de pedido para mostrar. Os outros
@@ -22071,7 +22081,7 @@ var GOV_LINHAS = [
   ['emitir','patec','patecman','negociar','dpv','cockpit'],
   ['pateciden','patecgm','rejeitados','rejsup','statusb','memorizados'],
   // o Tratativa PATEC fica logo depois do Status B, que é de onde ele vem
-  ['sbpatec']
+  ['sbpatec','reap']
 ];
 function govLinhasDeCards(){
   var achado = {}, linhas = [];
@@ -24477,6 +24487,540 @@ function gpItens(){
   return (_gpBase && _gpBase.itens) ? _gpBase.itens : [];
 }
 
+// ══ GOVERNANÇA · REAPROVEITAMENTO (11/12) ══════════════════════
+//
+// André: "no tópico governança vamos precisar criar um card chamado
+// reaproveitamento. Este card vamos pegar os dados [dos aptos a seguir
+// para Reap], mas neste novo card vamos precisar apenas das colunas
+// Comprador, RC, Item, Grupo, Classificação, Status e Comentário."
+//
+// A linha é a mesma do card Aptos a seguir para Reap — nada é
+// recalculado aqui, para as duas telas nunca divergirem. O que nasce
+// neste card é o STATUS e o COMENTÁRIO de cada item, e esses ficam
+// guardados POR RC+ITEM, não por lote: quando o lote 70 chegar, um
+// item que já foi marcado "não seguirá por reap" aparece marcado.
+var RPG_DOC = 'reap_gov_status';
+var RPG_STATUS = ['pedido salvo', 'pedido memorizado', 'oportunidade no prazo',
+  'não seguirá por reap', 'pendente', 'pendente PMM', 'pendente urgente',
+  'ag. direcionamento'];
+// os dois que a medição preenche sozinha, e por isso não se perdem
+var RPG_DA_MEDICAO = { emitido:'pedido salvo', memorizado:'pedido memorizado' };
+var _rpg = { itens:{}, carregado:false, atualizadoEm:'', atualizadoPor:'' };
+
+async function rpgCarregar(forcar){
+  if (_rpg.carregado && !forcar) return _rpg;
+  try {
+    var db = getDB(); if (!db) { _rpg.carregado = true; return _rpg; }
+    var d = await db.collection('config').doc(RPG_DOC).get();
+    if (d && d.exists) {
+      var D = d.data() || {};
+      _rpg = { itens:D.itens || {}, carregado:true,
+               atualizadoEm:D.atualizadoEm || '', atualizadoPor:D.atualizadoPor || '' };
+    } else { _rpg.carregado = true; }
+  } catch (e) { console.warn('rpgCarregar:', e); _rpg.carregado = true; }
+  return _rpg;
+}
+
+async function rpgGravar(){
+  try {
+    var db = getDB(); if (!db) return _cpGravou(false, 'sem conexão com o Firebase');
+    _rpg.atualizadoEm = new Date().toISOString();
+    _rpg.atualizadoPor = cpQuem();
+    await db.collection('config').doc(RPG_DOC).set({
+      itens:_rpg.itens, atualizadoEm:_rpg.atualizadoEm, atualizadoPor:_rpg.atualizadoPor });
+    return _cpGravou(true);
+  } catch (e) {
+    console.warn('rpgGravar:', e);
+    return _cpGravou(false, String((e && (e.message || e.code)) || e));
+  }
+}
+
+// as linhas do card: os mesmos aptos da aba de emissão
+function rpgItens(){
+  try {
+    var a = rpdAnalisar();
+    if (!a.ok) return [];
+    return rpdLinhasDoFiltro(a, 'apto');
+  } catch (e) { return []; }
+}
+
+// O status de uma linha, e de onde ele veio.
+//   medição  → pedido salvo / memorizado: é fato, manda em tudo
+//   digitado → o que o comprador escolheu
+//   regra    → oportunidade no prazo, só quando ninguém escolheu nada
+function rpgStatusDe(l){
+  var g = (_rpg.itens || {})[l.chave] || null;
+  var med = '';
+  try { med = RPG_DA_MEDICAO[gpPedidoStatusDe(l.rc, l.seq)] || ''; } catch (e) {}
+  if (med) return { st:med, fonte:'medição', obs:(g && g.obs) || '', g:g };
+  if (g && g.st) return { st:g.st, fonte:(g.lote && _rpdReap && g.lote !== _rpdReap.lote)
+    ? ('do ' + g.lote) : 'comprador', obs:g.obs || '', g:g };
+  if (l.noPrazo) return { st:'oportunidade no prazo', fonte:'regra', obs:(g && g.obs) || '', g:g };
+  return { st:'', fonte:'', obs:(g && g.obs) || '', g:g };
+}
+
+async function rpgSalvar(chave, campo, valor){
+  if (!chave) return;
+  if (!_rpg.carregado) await rpgCarregar(true);
+  var o = _rpg.itens[chave] || (_rpg.itens[chave] = { st:'', obs:'' });
+  if (campo === 'st')  o.st  = String(valor || '').trim();
+  if (campo === 'obs') o.obs = String(valor || '').trim();
+  o.em = new Date().toISOString(); o.por = cpQuem();
+  o.lote = (_rpdReap && _rpdReap.lote) || o.lote || '';
+  var ok = await rpgGravar();
+  gpRender();
+  gpRenderDetalhe();
+  if (!ok) {
+    var av = document.getElementById('gp-reap-recado');
+    if (av) av.innerHTML = '<span style="color:var(--vm)">✗ mudei na tela, mas não gravei: '
+      + cpEsc((_cpUltimaGravacao || {}).motivo || '') + '</span>';
+  }
+}
+
+function rpgClassif(l){
+  return l.noPrazo ? 'apto · oportunidade no prazo' : 'apto';
+}
+
+function rpgLinhas(){
+  return rpgItens().map(function(l){
+    var r = rpgStatusDe(l);
+    return { chave:l.chave, rc:l.rc, seq:l.seq, grupo:l.grupo,
+             comprador:(_rpdDist.itens || {})[l.chave] || '',
+             classif:rpgClassif(l), st:r.st, fonte:r.fonte, obs:r.obs };
+  });
+}
+
+function rpgTxt(){
+  var cab = ['Comprador','RC','Item','Grupo','Classificação','Status','Comentário'];
+  return cab.join('\t') + '\n' + rpgLinhas().map(function(x){
+    return [x.comprador, x.rc, x.seq, x.grupo, x.classif, x.st, x.obs].join('\t');
+  }).join('\n');
+}
+
+async function rpgCopiar(){
+  var l = rpgLinhas();
+  try {
+    await navigator.clipboard.writeText(rpgTxt());
+    var av = document.getElementById('gp-reap-recado');
+    if (av) av.innerHTML = '<span style="color:var(--vd)">✓ ' + cpNum(l.length)
+      + ' linha(s) copiadas.</span>';
+  } catch (e) {
+    var a2 = document.getElementById('gp-reap-recado');
+    if (a2) a2.innerHTML = '<span style="color:var(--vm)">✗ o navegador bloqueou a cópia.</span>';
+  }
+}
+
+function rpgExcel(){
+  try {
+    var l = rpgLinhas();
+    var aoa = [['Comprador','RC','Item','Grupo','Classificação','Status','Comentário']];
+    l.forEach(function(x){
+      aoa.push([x.comprador, x.rc, x.seq, x.grupo, x.classif, x.st, x.obs]); });
+    var ws = XLSX.utils.aoa_to_sheet(aoa);
+    ws['!cols'] = [{wch:18},{wch:12},{wch:8},{wch:10},{wch:26},{wch:22},{wch:40}];
+    var wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Reaproveitamento');
+    var nome = 'Governanca_Reaproveitamento_'
+      + String((_rpdReap && _rpdReap.lote) || 'lote').replace(/[^0-9A-Za-z]+/g, '_')
+      + '_' + cpHojeISO().replace(/-/g, '') + '.xlsx';
+    XLSX.writeFile(wb, nome, { compression:true });
+    return { arquivo:nome, n:l.length };
+  } catch (e) { alert('Não consegui baixar: ' + (e && e.message ? e.message : e)); return null; }
+}
+
+// ══ REAPROVEITAMENTO · HISTÓRICO (11/12) ═══════════════════════
+//
+// André: "pensei em criar um histórico apenas do card aptos a seguir
+// para reap, ao lado da aba Reaproveitamento · Emissão de pedidos.
+// Nesta teriam dois cards: o primeiro com os itens emitidos
+// (comprador, lote, RC, item, pedido) e o segundo com os itens que
+// não deram pedidos (comprador, lote, RC, item, status e comentário)."
+//
+// O histórico guarda por RC+item QUEM pegou, EM QUE LOTE e, quando
+// aparece na medição, QUAL PEDIDO saiu. O status e o comentário não
+// são copiados para cá: eles continuam morando no mesmo lugar do card
+// da Governança, para os dois nunca divergirem.
+//
+// Nada é apagado: um item de um lote velho continua no histórico
+// mesmo quando sai da base atual — é justamente isso que ele pediu.
+var RPH_DOC = 'reap_hist';
+var RPH_MAX = 12000;
+var _rph = { itens:{}, carregado:false, atualizadoEm:'', atualizadoPor:'' };
+
+async function rphCarregar(forcar){
+  if (_rph.carregado && !forcar) return _rph;
+  try {
+    var db = getDB(); if (!db) { _rph.carregado = true; return _rph; }
+    var d = await db.collection('config').doc(RPH_DOC).get();
+    if (d && d.exists) {
+      var D = d.data() || {};
+      _rph = { itens:D.itens || {}, carregado:true,
+               atualizadoEm:D.atualizadoEm || '', atualizadoPor:D.atualizadoPor || '' };
+    } else { _rph.carregado = true; }
+  } catch (e) { console.warn('rphCarregar:', e); _rph.carregado = true; }
+  return _rph;
+}
+
+async function rphGravar(){
+  try {
+    var db = getDB(); if (!db) return _cpGravou(false, 'sem conexão com o Firebase');
+    _rph.atualizadoEm = new Date().toISOString();
+    _rph.atualizadoPor = cpQuem();
+    await db.collection('config').doc(RPH_DOC).set({
+      itens:_rph.itens, atualizadoEm:_rph.atualizadoEm, atualizadoPor:_rph.atualizadoPor });
+    return _cpGravou(true);
+  } catch (e) {
+    console.warn('rphGravar:', e);
+    return _cpGravou(false, String((e && (e.message || e.code)) || e));
+  }
+}
+
+// Põe no histórico os aptos do lote que está carregado, e atualiza o
+// número do pedido de quem já apareceu na medição. Devolve o que
+// mudou, para a tela poder dizer — nada entra calado.
+async function rphSincronizar(gravar){
+  var r = { novos:0, pedidos:0, atualizados:0, total:0, ok:true, lote:'' };
+  if (!_rph.carregado) await rphCarregar();
+  var aptos = [];
+  try { aptos = rpdLinhasDoFiltro(rpdAnalisar(), 'apto'); } catch (e) { aptos = []; }
+  r.lote = (_rpdReap && _rpdReap.lote) || '';
+  aptos.forEach(function(l){
+    var o = _rph.itens[l.chave];
+    if (!o) {
+      o = _rph.itens[l.chave] = { c:'', l:r.lote, r:l.rc, i:l.seq, g:l.grupo, p:'',
+                                  em:new Date().toISOString() };
+      r.novos++;
+    }
+    // o comprador e o lote são sempre os do lote mais recente em que o
+    // item apareceu: é quem está com ele agora
+    var dono = (_rpdDist.itens || {})[l.chave] || '';
+    if (dono && o.c !== dono) { o.c = dono; r.atualizados++; }
+    if (r.lote && o.l !== r.lote) { o.l = r.lote; r.atualizados++; }
+    if (!o.g && l.grupo) o.g = l.grupo;
+    // o pedido, quando a medição já conhece. Uma vez guardado, fica:
+    // a medição de amanhã pode não trazer mais esse pedido.
+    if (!o.p) {
+      var ped = '';
+      try { ped = gpPedidoDe(l.rc, l.seq) || ''; } catch (e2) {}
+      if (ped) { o.p = ped; o.pem = cpHojeISO(); r.pedidos++; }
+    }
+  });
+  r.total = Object.keys(_rph.itens).length;
+  // teto de segurança: se um dia passar do limite, sai o mais antigo
+  if (r.total > RPH_MAX) {
+    var ks = Object.keys(_rph.itens).sort(function(a, b){
+      return String(_rph.itens[a].em || '').localeCompare(String(_rph.itens[b].em || '')); });
+    ks.slice(0, r.total - RPH_MAX).forEach(function(k){ delete _rph.itens[k]; });
+    r.total = Object.keys(_rph.itens).length;
+  }
+  if (gravar !== false && (r.novos || r.pedidos || r.atualizados)) {
+    r.ok = await rphGravar();
+  }
+  return r;
+}
+
+// As duas listas da tela. O status e o comentário vêm do mesmo lugar
+// do card da Governança.
+function rphLinhas(){
+  var com = [], sem = [];
+  Object.keys(_rph.itens || {}).forEach(function(k){
+    var o = _rph.itens[k] || {};
+    var g = (_rpg.itens || {})[k] || null;
+    var med = '';
+    try { med = RPG_DA_MEDICAO[gpPedidoStatusDe(o.r, o.i)] || ''; } catch (e) {}
+    var linha = { chave:k, comprador:o.c || '', lote:o.l || '', rc:o.r || '',
+                  item:o.i || '', grupo:o.g || '', pedido:o.p || '',
+                  st:(g && g.st) || '', obs:(g && g.obs) || '', em:o.em || '' };
+    if (linha.pedido) com.push(linha);
+    else {
+      // sem número guardado, mas a medição de agora já diz que virou
+      // pedido: mostro o status dela em vez de deixar em branco
+      if (!linha.st && med) linha.st = med;
+      sem.push(linha);
+    }
+  });
+  var ord = function(a, b){
+    if (a.lote !== b.lote) return String(b.lote).localeCompare(String(a.lote));
+    if (a.comprador !== b.comprador) return String(a.comprador).localeCompare(String(b.comprador));
+    return String(a.rc).localeCompare(String(b.rc));
+  };
+  return { com:com.sort(ord), sem:sem.sort(ord) };
+}
+
+async function rphAbrir(){
+  try {
+    if (!_rpdReap) await rpdCarregarBase();
+    await rpdCarregarDec();
+    await rpdDistCarregar();
+    if (!(_rjPedIx && _rjPedIx.itens)) { await rjCarregarPedIx(); gpPedidoIxLimpar(); }
+    if (!_rpg.carregado) await rpgCarregar();
+    await rphCarregar();
+    var r = await rphSincronizar();
+    rphRender(r.novos || r.pedidos
+      ? '<span style="color:var(--vd)">✓ ' + cpNum(r.novos) + ' item(ns) novos e '
+        + cpNum(r.pedidos) + ' pedido(s) entraram no histórico'
+        + (r.ok ? '.' : ' — mas não consegui gravar.') + '</span>'
+      : '');
+  } catch (e) {
+    console.warn('rphAbrir:', e);
+    rphRender('<span style="color:var(--vm)">✗ ' + cpEsc(String(e && e.message || e))
+      + '</span>');
+  }
+}
+
+async function rphSincronizarBotao(){
+  var r = await rphSincronizar();
+  rphRender(r.ok
+    ? '<span style="color:var(--vd)">✓ histórico atualizado: ' + cpNum(r.novos)
+      + ' novo(s), ' + cpNum(r.pedidos) + ' pedido(s) e ' + cpNum(r.atualizados)
+      + ' mudança(s) de comprador ou lote.</span>'
+    : '<span style="color:var(--vm)">✗ mudei na tela, mas não gravei.</span>');
+}
+
+async function rphSalvar(chave, campo, valor){
+  // o status e o comentário são os mesmos do card da Governança
+  await rpgSalvar(chave, campo, valor);
+  rphRender();
+}
+
+function rphTxt(qual){
+  var l = rphLinhas()[qual === 'com' ? 'com' : 'sem'];
+  var cab = qual === 'com'
+    ? ['Comprador','Lote','RC','Item','Pedido']
+    : ['Comprador','Lote','RC','Item','Status','Comentário'];
+  return cab.join('\t') + '\n' + l.map(function(x){
+    return (qual === 'com'
+      ? [x.comprador, x.lote, x.rc, x.item, x.pedido]
+      : [x.comprador, x.lote, x.rc, x.item, x.st, x.obs]).join('\t');
+  }).join('\n');
+}
+
+async function rphCopiar(qual){
+  try {
+    await navigator.clipboard.writeText(rphTxt(qual));
+    rphRender('<span style="color:var(--vd)">✓ copiado.</span>');
+  } catch (e) {
+    rphRender('<span style="color:var(--vm)">✗ o navegador bloqueou a cópia.</span>');
+  }
+}
+
+function rphExcel(){
+  try {
+    var ls = rphLinhas();
+    var wb = XLSX.utils.book_new();
+    var a1 = [['Comprador','Lote','RC','Item','Pedido']];
+    ls.com.forEach(function(x){ a1.push([x.comprador, x.lote, x.rc, x.item, x.pedido]); });
+    var w1 = XLSX.utils.aoa_to_sheet(a1);
+    w1['!cols'] = [{wch:18},{wch:12},{wch:12},{wch:8},{wch:16}];
+    XLSX.utils.book_append_sheet(wb, w1, 'Emitidos');
+    var a2 = [['Comprador','Lote','RC','Item','Status','Comentário']];
+    ls.sem.forEach(function(x){ a2.push([x.comprador, x.lote, x.rc, x.item, x.st, x.obs]); });
+    var w2 = XLSX.utils.aoa_to_sheet(a2);
+    w2['!cols'] = [{wch:18},{wch:12},{wch:12},{wch:8},{wch:22},{wch:40}];
+    XLSX.utils.book_append_sheet(wb, w2, 'Sem pedido');
+    var nome = 'Reap_Historico_' + cpHojeISO().replace(/-/g, '') + '.xlsx';
+    XLSX.writeFile(wb, nome, { compression:true });
+    return { arquivo:nome, com:ls.com.length, sem:ls.sem.length };
+  } catch (e) { alert('Não consegui baixar: ' + (e && e.message ? e.message : e)); return null; }
+}
+
+// ── a tela do histórico ────────────────────────────────────────
+var RPH_LISTA_MAX = 600;
+
+function rphRender(recado){
+  var topo = document.getElementById('rph-topo');
+  if (!topo) return;
+  var ls = rphLinhas();
+  var lotes = {};
+  Object.keys(_rph.itens || {}).forEach(function(k){
+    var l = (_rph.itens[k] || {}).l || '(sem lote)'; lotes[l] = (lotes[l] || 0) + 1; });
+  var nLotes = Object.keys(lotes).length;
+  topo.innerHTML = '<div class="cd" style="border-top:3px solid var(--azm)">'
+    + '<div class="cd-t" style="justify-content:space-between">'
+    +   '<span>🗂 Histórico dos aptos a seguir para Reap — '
+    +     cpNum(ls.com.length + ls.sem.length) + ' item(ns)'
+    +     (nLotes ? ' em ' + cpNum(nLotes) + ' lote(s)' : '') + '</span>'
+    +   '<span style="display:flex;gap:8px">'
+    +     '<button class="btn btn-s" onclick="rphSincronizarBotao()">↻ Atualizar com o lote '
+    +       'carregado</button>'
+    +     '<button class="btn btn-s" onclick="rphExcel()">⬇ Baixar Excel</button>'
+    +   '</span></div>'
+    + '<div style="font-size:11px;color:var(--tx2);line-height:1.8">'
+    +   'Só os itens que um dia estiveram em <strong>Aptos a seguir para Reap</strong>. '
+    +   'Eles ficam aqui mesmo depois que o lote muda — o comprador e o lote são sempre os '
+    +   'da última vez em que o item apareceu. O <strong>pedido</strong> entra sozinho quando '
+    +   'a medição do Controle de Pedidos mostra que ele saiu, e não sai mais. O '
+    +   '<strong>status</strong> e o <strong>comentário</strong> são os mesmos do card '
+    +   '<strong>Reaproveitamento</strong> da Governança: mudar aqui muda lá.'
+    +   (nLotes ? '<br>Por lote: ' + Object.keys(lotes).sort().map(function(k){
+          return cpEsc(k) + ' <strong>' + cpNum(lotes[k]) + '</strong>'; }).join(' · ') : '')
+    + '</div>'
+    + (recado ? '<div style="font-size:11.5px;margin-top:.5rem">' + recado + '</div>' : '')
+    + (_rph.atualizadoEm
+        ? '<div style="font-size:10.5px;color:var(--tx2);margin-top:.4rem">Última gravação em '
+          + cpDataBR(String(_rph.atualizadoEm).slice(0, 10))
+          + (_rph.atualizadoPor ? ' por ' + cpEsc(_rph.atualizadoPor) : '') + '.</div>'
+        : '')
+    + '</div>';
+
+  // ── card 1: os que viraram pedido ────────────────────────────
+  var box1 = document.getElementById('rph-emitidos');
+  if (box1) {
+    var h = '<div class="cd" style="border-top:3px solid var(--vd)">'
+      + '<div class="cd-t" style="justify-content:space-between">'
+      +   '<span>✅ Itens emitidos — ' + cpNum(ls.com.length) + '</span>'
+      +   (ls.com.length ? '<button class="btn btn-s" onclick="rphCopiar(\'com\')">'
+            + '📋 Copiar</button>' : '')
+      + '</div>';
+    if (!ls.com.length) {
+      h += '<div style="font-size:12px;color:var(--tx2)">Nenhum item com pedido ainda. O '
+        + 'número entra sozinho quando a medição do Controle de Pedidos mostrar o pedido '
+        + 'daquele RC+item.</div>';
+    } else {
+      h += '<div style="overflow:auto;max-height:460px"><table class="tb"><thead><tr>'
+        + '<th>Comprador</th><th>Lote</th><th>RC</th><th>Item</th><th>Pedido</th>'
+        + '</tr></thead><tbody>';
+      ls.com.slice(0, RPH_LISTA_MAX).forEach(function(x){
+        h += '<tr><td style="font-size:10.5px;font-weight:600">' + cpEsc(x.comprador || '—')
+          +   '</td>'
+          + '<td style="font-size:11px">' + cpEsc(x.lote || '—') + '</td>'
+          + '<td style="font-weight:600">' + cpEsc(x.rc) + '</td>'
+          + '<td>' + cpEsc(x.item) + '</td>'
+          + '<td style="font-weight:700;color:var(--vd)">' + cpEsc(x.pedido) + '</td></tr>';
+      });
+      h += '</tbody></table></div>'
+        + (ls.com.length > RPH_LISTA_MAX
+            ? '<div style="font-size:11px;color:var(--am);margin-top:5px">Mostrando os '
+              + cpNum(RPH_LISTA_MAX) + ' primeiros — o Copiar e o Excel levam todos.</div>'
+            : '');
+    }
+    box1.innerHTML = h + '</div>';
+  }
+
+  // ── card 2: os que não deram pedido ──────────────────────────
+  var box2 = document.getElementById('rph-sem');
+  if (box2) {
+    var h2 = '<div class="cd" style="border-top:3px solid var(--am)">'
+      + '<div class="cd-t" style="justify-content:space-between">'
+      +   '<span>⏳ Itens que não deram pedido — ' + cpNum(ls.sem.length) + '</span>'
+      +   (ls.sem.length ? '<button class="btn btn-s" onclick="rphCopiar(\'sem\')">'
+            + '📋 Copiar</button>' : '')
+      + '</div>';
+    if (!ls.sem.length) {
+      h2 += '<div style="font-size:12px;color:var(--tx2)">Todos os itens do histórico já '
+        + 'viraram pedido.</div>';
+    } else {
+      h2 += '<div style="overflow:auto;max-height:520px"><table class="tb"><thead><tr>'
+        + '<th>Comprador</th><th>Lote</th><th>RC</th><th>Item</th><th>Status</th>'
+        + '<th>Comentário</th></tr></thead><tbody>';
+      ls.sem.slice(0, RPH_LISTA_MAX).forEach(function(x){
+        var k = cpEsc(x.chave).replace(/'/g, "\\'");
+        var cor = x.st === 'não seguirá por reap' ? 'var(--vm)'
+          : (x.st ? 'var(--az)' : 'var(--tx2)');
+        h2 += '<tr><td style="font-size:10.5px;font-weight:600">' + cpEsc(x.comprador || '—')
+          +   '</td>'
+          + '<td style="font-size:11px">' + cpEsc(x.lote || '—') + '</td>'
+          + '<td style="font-weight:600">' + cpEsc(x.rc) + '</td>'
+          + '<td>' + cpEsc(x.item) + '</td>'
+          + '<td><select onchange="rphSalvar(\'' + k + '\',\'st\',this.value)"'
+          +   ' style="font-size:11.5px;padding:3px 6px;font-weight:600;border:1.5px solid '
+          +   (x.st ? cor : 'var(--brd)') + ';border-radius:6px;color:' + cor + '">'
+          +   '<option value="">— escolha —</option>'
+          +   RPG_STATUS.map(function(o){
+                return '<option value="' + cpEsc(o) + '"' + (x.st === o ? ' selected' : '')
+                  + '>' + cpEsc(o) + '</option>'; }).join('')
+          + '</select></td>'
+          + '<td><input value="' + cpEsc(x.obs || '') + '" placeholder="observação"'
+          +   ' onchange="rphSalvar(\'' + k + '\',\'obs\',this.value)"'
+          +   ' style="width:240px;font-size:11.5px;padding:4px 7px;border:1.5px solid '
+          +   (x.obs ? 'var(--vd)' : 'var(--brd)') + ';border-radius:6px"></td></tr>';
+      });
+      h2 += '</tbody></table></div>'
+        + (ls.sem.length > RPH_LISTA_MAX
+            ? '<div style="font-size:11px;color:var(--am);margin-top:5px">Mostrando os '
+              + cpNum(RPH_LISTA_MAX) + ' primeiros — o Copiar e o Excel levam todos.</div>'
+            : '');
+    }
+    box2.innerHTML = h2 + '</div>';
+  }
+}
+
+function gpHtmlReap(){
+  var l = rpgLinhas();
+  var semSt = l.filter(function(x){ return !x.st; }).length;
+  var porSt = {};
+  l.forEach(function(x){ if (x.st) porSt[x.st] = (porSt[x.st] || 0) + 1; });
+  var h = '<div class="cd"><div class="cd-t" style="justify-content:space-between">'
+    + '<span>♻ Reaproveitamento — ' + cpNum(l.length) + ' item(ns) aptos'
+    +   ((_rpdReap && _rpdReap.lote) ? ' · ' + cpEsc(_rpdReap.lote) : '') + '</span>'
+    + '<span style="display:flex;gap:8px">'
+    +   (l.length ? '<button class="btn btn-s" onclick="rpgCopiar()">📋 Copiar</button>'
+                  + '<button class="btn btn-s" onclick="rpgExcel()">⬇ Baixar Excel</button>' : '')
+    +   '<button class="btn btn-s" onclick="gpAbrirCard(\'reap\')">✕ Fechar</button>'
+    + '</span></div>'
+    + '<div id="gp-reap-recado" style="font-size:11.5px;margin-bottom:.4rem"></div>';
+  if (!l.length) {
+    return h + '<div style="font-size:12px;color:var(--tx2)">Nenhum item apto. Suba as '
+      + 'planilhas em <strong>Controle de Pedidos › Reaproveitamento · Dangelo</strong>.'
+      + '</div></div>';
+  }
+  h += '<div style="font-size:11px;color:var(--tx2);line-height:1.8;margin-bottom:.6rem">'
+    + 'Os mesmos itens do card <strong>Aptos a seguir para Reap</strong>. O '
+    + '<strong>status</strong> e o <strong>comentário</strong> ficam guardados por RC+item e '
+    + 'voltam no próximo lote. <em>Pedido salvo</em> e <em>pedido memorizado</em> vêm da '
+    + 'medição do Controle de Pedidos; <em>oportunidade no prazo</em> vem da data de '
+    + 'encerramento da OP — os dois entram sozinhos.'
+    + (semSt ? ' <strong style="color:var(--am)">' + cpNum(semSt) + '</strong> ainda sem status.'
+             : ' <strong style="color:var(--vd)">Todos com status.</strong>')
+    + '</div>';
+  var ordem = Object.keys(porSt).sort(function(a, b){ return porSt[b] - porSt[a]; });
+  if (ordem.length) {
+    h += '<div style="font-size:11px;color:var(--tx2);line-height:1.8;margin-bottom:.6rem">'
+      + ordem.map(function(k){
+          return cpEsc(k) + ' <strong>' + cpNum(porSt[k]) + '</strong>'; }).join(' · ')
+      + '</div>';
+  }
+  h += '<div style="overflow:auto;max-height:560px"><table><thead><tr>'
+    + '<th>Comprador</th><th>RC</th><th>Item</th><th>Grupo</th><th>Classificação</th>'
+    + '<th>Status</th><th>Comentário</th></tr></thead><tbody>';
+  l.forEach(function(x){
+    var k = cpEsc(x.chave).replace(/'/g, "\\'");
+    var corSt = x.st === 'não seguirá por reap' ? 'var(--vm)'
+      : (x.st === 'pedido salvo' ? 'var(--vd)'
+         : (x.st ? 'var(--az)' : 'var(--tx2)'));
+    h += '<tr>'
+      + '<td style="font-size:10.5px;font-weight:600">' + cpEsc(x.comprador || '—') + '</td>'
+      + '<td style="font-weight:600">' + cpEsc(x.rc) + '</td>'
+      + '<td>' + cpEsc(x.seq) + '</td>'
+      + '<td>' + cpEsc(x.grupo || '—') + '</td>'
+      + '<td style="font-size:10.5px' + (x.classif !== 'apto' ? ';color:var(--am)' : '') + '">'
+      +   cpEsc(x.classif) + '</td>'
+      + '<td><select onchange="rpgSalvar(\'' + k + '\',\'st\',this.value)"'
+      +   ' style="font-size:11.5px;padding:3px 6px;font-weight:600;border:1.5px solid '
+      +   (x.st ? corSt : 'var(--brd)') + ';border-radius:6px;color:' + corSt + '">'
+      +   '<option value="">— escolha —</option>'
+      +   RPG_STATUS.map(function(o){
+            return '<option value="' + cpEsc(o) + '"' + (x.st === o ? ' selected' : '') + '>'
+              + cpEsc(o) + '</option>'; }).join('')
+      + '</select>'
+      + (x.fonte && x.fonte !== 'comprador'
+          ? '<div style="font-size:9.5px;color:var(--tx2)">' + cpEsc(x.fonte) + '</div>' : '')
+      + '</td>'
+      + '<td><input value="' + cpEsc(x.obs || '') + '" placeholder="observação"'
+      +   ' onchange="rpgSalvar(\'' + k + '\',\'obs\',this.value)"'
+      +   ' style="width:230px;font-size:11.5px;padding:4px 7px;border:1.5px solid '
+      +   (x.obs ? 'var(--vd)' : 'var(--brd)') + ';border-radius:6px"></td>'
+      + '</tr>';
+  });
+  h += '</tbody></table></div>';
+  if (_rpg.atualizadoEm) {
+    h += '<div style="font-size:10.5px;color:var(--tx2);margin-top:8px">Última mudança em '
+      + cpDataBR(String(_rpg.atualizadoEm).slice(0, 10))
+      + (_rpg.atualizadoPor ? ' por ' + cpEsc(_rpg.atualizadoPor) : '') + '.</div>';
+  }
+  return h + '</div>';
+}
+
 function gpContar(){
   var c = {}, vindos = 0, aguardando = {}, comData = {}, origem = {};
   GOV_CARDS.forEach(function(x){ c[x.chave] = 0; aguardando[x.chave] = 0; comData[x.chave] = 0; origem[x.chave] = 0; });
@@ -24496,6 +25040,7 @@ function gpContar(){
   c.memorizados = (_gpMem && _gpMem.itens) ? _gpMem.itens.length : 0;
   c.statusb     = gpSBPendentes().length;
   c.sbpatec     = sbpAbertos().length;
+  c.reap        = rpgItens().length;
   return { por:c, vindos:vindos, aguardando:aguardando, comData:comData, origem:origem };
 }
 
@@ -24573,6 +25118,16 @@ function gpRender(){
       + (x.chave === 'rejeitados' && !_gpRej.lidas
           ? '<div style="font-size:10px;color:var(--tx2);margin-top:4px">'
             + 'suba a planilha em Controle de Pedidos › Rejeite</div>'
+          : '')
+      + (x.chave === 'reap'
+          ? (function(){
+              var ll = rpgLinhas();
+              var sem = ll.filter(function(y){ return !y.st; }).length;
+              return '<div style="font-size:10px;color:var(--tx2);margin-top:4px">'
+                + (ll.length
+                    ? (sem ? cpNum(sem) + ' sem status' : 'todos com status')
+                    : 'suba o lote em Controle de Pedidos') + '</div>';
+            })()
           : '')
       + (x.chave === 'rejsup'
           ? (function(){
@@ -24662,6 +25217,21 @@ async function gpAbrirCard(ch){
       gpRender();
     }
   }
+  // O Reaproveitamento lê o lote guardado, a distribuição dele, o
+  // índice da medição (de onde sai o pedido salvo/memorizado) e o
+  // histórico de status. Tudo uma vez por sessão.
+  if (_gpCard === 'reap') {
+    var _pre = rpgItens().length;
+    try {
+      if (!_rpdReap) await rpdCarregarBase();
+      await rpdCarregarDec();
+      await rpdDistCarregar();
+      if (!(_rjPedIx && _rjPedIx.itens)) { await rjCarregarPedIx(); gpPedidoIxLimpar(); }
+      if (!_rpg.carregado) await rpgCarregar();
+    } catch (e) { console.warn('gpAbrirCard/reap:', e); }
+    if (rpgItens().length !== _pre) gpRender();
+    gpRenderDetalhe();
+  }
   if (_gpCard === 'statusb') {
     if (!_stbDia || !(_stbDia.itens || []).length) {
       var dia = (_gpSB && _gpSB.data) ? _gpSB.data : stbDataSel();
@@ -24680,6 +25250,7 @@ function gpRenderDetalhe(){
   if (_gpCard === 'rejsup')     { box.innerHTML = gpHtmlRejeiteSup();  return; }
   if (_gpCard === 'cockpit')    { box.innerHTML = gpHtmlCockpit();    return; }
   if (_gpCard === 'memorizados'){ box.innerHTML = gpHtmlMemorizados(); return; }
+  if (_gpCard === 'reap')       { box.innerHTML = gpHtmlReap();        return; }
   if (_gpCard === 'sbpatec')    { box.innerHTML = gpHtmlSBPatec();     return; }
   if (_gpCard === 'statusb') {
     box.innerHTML = gpHtmlStatusB();
@@ -31730,8 +32301,8 @@ function rpdLinhasDoFiltro(a, k){
   var cfg = RPD_FILTROS[k];
   if (!cfg) return [];
   var l = (a.linhas || []).filter(cfg.f);
-  if (['level','petro','apto','naoapto','consultar','dangelo','mudou']
-        .indexOf(k) !== -1) {
+  if (['level','petro','apto','naoapto','consultar','dangelo','mudou',
+       'bloqueado','noprazo'].indexOf(k) !== -1) {
     var vis = {}, out = [];
     l.forEach(function(x){ if (vis[x.chave]) return; vis[x.chave] = 1; out.push(x); });
     l = out;
