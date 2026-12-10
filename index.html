@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '10/12 19:00';
+var GTO_BUILD = '10/12 22:30';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -14589,7 +14589,24 @@ function cpLerMedicao(linhas, dataAlvo, cortarEliminados){
                 if (_lp[_z][0] === _rcP && _lp[_z][1] === _itP) { _jaTem = true; break; }
               }
               if (!_jaTem) {
-                _lp.push([_rcP, _itP, _iOpR === -1 ? '' : String(lb[_iOpR] == null ? '' : lb[_iOpR]).trim()]);
+                // ── E O STATUS DO PROCESSO JUNTO (10/12) ──────────
+                // André: no card Aptos a seguir para Reap, "sempre que
+                // o pedido for emitido preciso que ao subir a medição o
+                // número do pedido apareça", com a conta de emitidos e
+                // memorizados. O número já vinha deste índice; faltava
+                // saber em que pé o pedido está. M = memorizado (2),
+                // E = emitido (3, 5 ou 8), X = tem código de
+                // eliminação — esse não vale como emitido.
+                var _stP = '';
+                if (iEl !== -1 && _cpTemEliminacao(lb[iEl])) _stP = 'X';
+                else if (iSt !== -1) {
+                  var _nP = _cpStatusNum(lb[iSt]);
+                  if (_nP === 2) _stP = 'M';
+                  else if (_nP === 3 || _nP === 5 || _nP === 8) _stP = 'E';
+                }
+                _lp.push([_rcP, _itP,
+                  _iOpR === -1 ? '' : String(lb[_iOpR] == null ? '' : lb[_iOpR]).trim(),
+                  _stP]);
                 r.pedItensN++;
               }
             }
@@ -23031,7 +23048,8 @@ async function rjSalvarPedIx(med, arquivo){
     var linhas = [];
     Object.keys(med.pedItens).forEach(function(p){
       med.pedItens[p].forEach(function(t){
-        linhas.push(p + ',' + t[0] + ',' + t[1] + ',' + t[2]);
+        linhas.push(p + ',' + t[0] + ',' + t[1] + ','
+          + String(t[2] == null ? '' : t[2]).replace(/,/g, ' ') + ',' + (t[3] || ''));
       });
     });
     var txt = linhas.join('\n'), partes = [];
@@ -23041,7 +23059,7 @@ async function rjSalvarPedIx(med, arquivo){
       return db.collection('config').doc(RJP_DOC + '_' + j).set({ t:t });
     }));
     await db.collection('config').doc(RJP_DOC).set({
-      v:1, partes: partes.length, n: linhas.length,
+      v:2, partes: partes.length, n: linhas.length,
       pedidos: Object.keys(med.pedItens).length,
       arquivo: arquivo || '', atualizadoEm: new Date().toISOString(),
       atualizadoPor: cpQuem()
@@ -23240,11 +23258,13 @@ async function rjCarregarPedIx(forcar){
     var txt = partes.map(function(p){
       return (p && p.exists) ? ((p.data() || {}).t || '') : '';
     }).join('');
-    var ix = {};
+    var ix = {}, _v2 = (+d.v || 1) >= 2;
     txt.split('\n').forEach(function(l){
       if (!l) return;
       var c = l.split(',');
-      (ix[c[0]] || (ix[c[0]] = [])).push([c[1] || '', c[2] || '', c[3] || '']);
+      // a v1 não tinha status, e a oportunidade dela podia ter vírgula
+      (ix[c[0]] || (ix[c[0]] = [])).push([c[1] || '', c[2] || '', c[3] || '',
+        _v2 ? (c[4] || '') : '']);
     });
     _rjPedIx = { itens:ix, n:+d.n || 0, pedidos:+d.pedidos || 0, arquivo:d.arquivo || '',
                  atualizadoEm:d.atualizadoEm || '', erro:'' };
@@ -24141,7 +24161,13 @@ function gpPedidoIx(){
     Object.keys(fonte).forEach(function(ped){
       (fonte[ped] || []).forEach(function(t){
         var k = _rjsN(t[0]) + '|' + _rjsN(t[1]);
-        if (k !== '|' && !ix[k]) ix[k] = ped;
+        if (k === '|') return;
+        var st = t[3] || '';
+        // Um item pode aparecer em mais de um pedido (memorizado que
+        // virou pedido, pedido eliminado e refeito). Fica valendo o
+        // emitido; só depois o memorizado; o eliminado é o último.
+        var velho = ix[k];
+        if (!velho || _gpPedPeso(st) > _gpPedPeso(velho.st)) ix[k] = { ped:ped, st:st };
       });
     });
   }
@@ -24149,13 +24175,24 @@ function gpPedidoIx(){
   return ix;
 }
 
+function _gpPedPeso(st){ return st === 'E' ? 3 : (st === 'M' ? 2 : (st === 'X' ? 1 : 0)); }
+
 // A medição nova precisa derrubar o índice virado, senão a tela fica
 // mostrando o pedido de ontem para um item que mudou.
 function gpPedidoIxLimpar(){ _gpPedPorRcItem = null; }
 
 function gpPedidoDe(rc, seq){
-  var ix = gpPedidoIx();
-  return ix[_rjsN(rc) + '|' + _rjsN(seq)] || '';
+  var o = gpPedidoIx()[_rjsN(rc) + '|' + _rjsN(seq)];
+  return o ? o.ped : '';
+}
+
+// o pé em que o pedido está, da última medição subida no Controle de
+// Pedidos: 'emitido', 'memorizado', 'eliminado' ou '' (não virou nada)
+function gpPedidoStatusDe(rc, seq){
+  var o = gpPedidoIx()[_rjsN(rc) + '|' + _rjsN(seq)];
+  if (!o) return '';
+  return o.st === 'E' ? 'emitido' : (o.st === 'M' ? 'memorizado'
+    : (o.st === 'X' ? 'eliminado' : ''));
 }
 
 // ══ O DONO DE CADA ITEM (12/11) ══════════════════════════════════
@@ -30753,10 +30790,12 @@ var RPD_ST = { ap:'APROVADOS - GC LEVEL', apP:'APROVADOS - GC PETRO',
 // saíram da Petro e entraram na Level, 149 pelo L06.
 //
 // 'atual' usa o grupo da planilha DADOS; 'lote', o da plataforma.
-// O padrão é 'lote' — o que ele já conferia — e a troca é um clique na
-// tela, com o número do impacto à vista antes de trocar. Nada muda
-// sozinho debaixo dele.
-var _rpdModoGrupo = 'lote';
+// 10/12, segunda rodada — André: "as que mudaram de grupo e viraram
+// Level também deverão aparecer no aptos a seguir para Reap, pois é
+// deste card que vai sair a distribuição." Então o padrão passa a ser
+// o grupo ATUAL; o botão 'do lote' continua ali para conferir como
+// era quando o lote saiu.
+var _rpdModoGrupo = 'atual';
 
 var _rpdReap  = null;   // { linhas:[], arquivo, lote, lidoEm, cab:[] }
 var _rpdDados = null;   // { porChave:{}, arquivo, lidas, lidoEm }
@@ -30956,12 +30995,35 @@ function rpdLerDados(linhas, arquivo){
 // ── a análise ──────────────────────────────────────────────────
 // Tudo que a tela mostra sai daqui, uma vez só: a mesma conta para os
 // cards, para o botão de copiar e para a planilha exportada.
+// A medição é lida no Controle de Pedidos e já grava o índice
+// pedido → RC+item (com o status do processo). Aqui eu só consulto;
+// nada é recalculado, para a tela nunca divergir de lá. Em branco é
+// resposta legítima: item que ainda não virou pedido não está na
+// medição.
+function _rpdPedido(rc, seq){
+  try { return (typeof gpPedidoDe === 'function') ? (gpPedidoDe(rc, seq) || '') : ''; }
+  catch (e) { return ''; }
+}
+function _rpdPedStatus(rc, seq){
+  try { return (typeof gpPedidoStatusDe === 'function')
+    ? (gpPedidoStatusDe(rc, seq) || '') : ''; }
+  catch (e) { return ''; }
+}
+
 function rpdAnalisar(){
   var base = _rpdReap;
   var o = { ok:!!(base && base.linhas.length), total:0,
             por:{}, cat:{ apto:0, naoapto:0, consultar:0 },
             catItens:{ apto:0, naoapto:0, consultar:0 },
             mudou:0, mudouPetroLevel:0, mudouPara:{},
+            // ── O PEDIDO DE CADA APTO (10/12) ──────────────────────
+            // André: "dentro dos aptos a seguir para Reap vamos
+            // precisar criar uma coluna com o nome de pedido; sempre
+            // que o pedido for emitido, ao subir a medição o número
+            // aparece ali. O número do card precisa ser dos itens que
+            // falta emitir e abaixo dele pedidos emitidos X e
+            // memorizado Y."
+            emissao:{ falta:0, emitidos:0, memorizados:0, eliminados:0, comPedido:0 },
             itens:{}, consultar:[], semAcomp:0, linhas:[],
             semChave:(base && base.semChave) || 0,
             semStatus:(base && base.semStatus) || 0 };
@@ -30992,6 +31054,9 @@ function rpdAnalisar(){
     l.catFinal = l.cat;
     if (l.cat === 'consultar' && l.conclusao === 'apto') l.catFinal = 'apto';
     else if (l.cat === 'consultar' && l.conclusao === 'naoapto') l.catFinal = 'naoapto';
+    // o pedido sai da medição do Controle de Pedidos, pela chave RC+item
+    l.pedido = _rpdPedido(l.rc, l.seq);
+    l.pedStatus = l.pedido ? _rpdPedStatus(l.rc, l.seq) : '';
     o.total++;
     o.por[l.status] = (o.por[l.status] || 0) + 1;
     if (l.mudouGrupo && !_vistosMud[l.chave]) {
@@ -31006,6 +31071,13 @@ function rpdAnalisar(){
       if (!o.itens[l.chave]) {
         o.itens[l.chave] = l;
         o.catItens[l.catFinal] = (o.catItens[l.catFinal] || 0) + 1;
+        if (l.catFinal === 'apto') {
+          var _e = o.emissao;
+          if (l.pedido) _e.comPedido++;
+          if (l.pedStatus === 'emitido') _e.emitidos++;
+          else if (l.pedStatus === 'memorizado') _e.memorizados++;
+          else { _e.falta++; if (l.pedStatus === 'eliminado') _e.eliminados++; }
+        }
         if (l.catFinal === 'consultar' || l.cat === 'consultar') {
           o.consultar.push(l);
           if (!l.acomp && l.conclusao !== 'naoapto') o.semAcomp++;
@@ -31137,6 +31209,11 @@ function rpdBlocosJson(linhas){
 function rpdEnxuto(l){
   var o = {};
   RPD_CAMPOS.forEach(function(c){ o[c[0]] = l[c[0]] || ''; });
+  // o grupo gravado é SEMPRE o da planilha da plataforma. A análise
+  // troca l.grupo pelo atual quando o modo é esse, e sem isto a
+  // gravação levava o grupo trocado como se fosse o do lote — e a
+  // mudança de grupo sumia ao recarregar.
+  o.grupo = l.grupoLote || l.grupo || '';
   o.rc = l.rc || ''; o.seq = l.seq || ''; o.chave = l.chave || '';
   return o;
 }
@@ -31207,6 +31284,7 @@ async function rpdCarregarBase(){
     // a classificação é refeita na leitura: se a regra mudar, o que
     // está guardado acompanha, em vez de ficar com a conta velha
     linhas.forEach(function(l){
+      l.grupoLote = l.grupo || '';
       var g = rpdGrupoCat(l.grupo);
       l.level = g.level; l.cat = g.cat; l.motivo = g.motivo;
       l.status = rpdStatusDe(l.statusAp, g.level);
@@ -31264,6 +31342,15 @@ async function rpdUpload(file, qual){
             + ' sem RC-Item legível</span>' : '')
         + '</span>';
     } else {
+      // ── TROCAR A DADOS REAP DEPOIS DE DISTRIBUIR (10/12) ───────
+      // O grupo muda, e com ele o card dos aptos. Antes de substituir,
+      // guardo como estava para poder dizer o que a troca fez.
+      var _antes = null;
+      if (_rpdReap && _rpdReap.linhas.length) {
+        var _a0 = rpdAnalisar();
+        _antes = {};
+        rpdLinhasDoFiltro(_a0, 'apto').forEach(function(x){ _antes[x.chave] = 1; });
+      }
       var d = rpdLerDados(linhas, file.name);
       if (d.faltam.length) {
         _rpdDados = null;
@@ -31273,9 +31360,33 @@ async function rpdUpload(file, qual){
         return;
       }
       _rpdDados = d;
+      var _depois = '';
+      if (_antes) {
+        var _a1 = rpdAnalisar();
+        var _ago = {}, _entrou = 0, _saiu = 0, _saiuComDono = 0;
+        rpdLinhasDoFiltro(_a1, 'apto').forEach(function(x){
+          _ago[x.chave] = 1;
+          if (!_antes[x.chave]) _entrou++;
+        });
+        Object.keys(_antes).forEach(function(k){
+          if (!_ago[k]) { _saiu++; if ((_rpdDist.itens || {})[k]) _saiuComDono++; }
+        });
+        if (_entrou || _saiu) {
+          _depois = '<div style="font-size:11px;margin-top:4px;color:var(--am)">⚠ A troca '
+            + 'mudou o card <strong>Aptos a seguir para Reap</strong>: '
+            + (_entrou ? '<strong>' + cpNum(_entrou) + '</strong> entraram' : '')
+            + (_entrou && _saiu ? ' e ' : '')
+            + (_saiu ? '<strong>' + cpNum(_saiu) + '</strong> saíram' : '')
+            + '. Quem já tinha comprador continua com ele'
+            + (_saiuComDono ? ' — mas ' + cpNum(_saiuComDono) + ' dos que saíram estavam '
+                + 'distribuídos e aparecem na aba Emissão de pedidos para você decidir' : '')
+            + (_entrou ? '. Clique em <strong>Distribuir o que falta</strong> para os '
+                + 'novos' : '') + '.</div>';
+        }
+      }
       if (st) st.innerHTML = '<span style="color:var(--vd)">✓ ' + cpEsc(file.name) + ' — '
         + cpNum(Object.keys(d.porChave).length) + ' chave(s) · ' + cpNum(d.comAcomp)
-        + ' com Nº de acompanhamento</span>';
+        + ' com Nº de acompanhamento</span>' + _depois;
     }
     await rpdCarregarDec();
     rpdRender();
@@ -31295,27 +31406,6 @@ async function rpdUpload(file, qual){
       + cpEsc(e && e.message ? e.message : String(e)) + '</span>';
   }
 }
-function rpdDrop(e, qual){
-  e.preventDefault();
-  var f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
-  if (f) rpdUpload(f, qual);
-}
-
-async function rpdAbrir(){
-  await rpdCarregarDec();
-  // sem base na sessão, busca a que está guardada — é o que faz a aba
-  // abrir pronta em qualquer máquina
-  if (!_rpdReap) {
-    var av = document.getElementById('rpd-aviso');
-    if (av) av.innerHTML = '⏳ procurando o último lote guardado...';
-    var r = await rpdCarregarBase();
-    if (!r.ok && r.erro && r.erro !== 'nada guardado ainda') {
-      if (av) av.innerHTML = '<span style="color:var(--vm)">✗ ' + cpEsc(r.erro) + '</span>';
-    }
-  }
-  rpdRender();
-}
-
 // ── a tela ─────────────────────────────────────────────────────
 var _rpdErroLinha = null;      // { chave, erro } da última recusa
 function rpdRender(recado, erro){
@@ -31444,7 +31534,20 @@ var RPD_LISTA_MAX = 400;
 
 // O HTML da lista de um card. Compartilhado entre as duas abas, para
 // a tabela ser a mesma em qualquer lugar que ela apareça.
-function _rpdListaHtml(nome, l, fnFiltrar, fnCopiar){
+// O pedido na tela: número e, embaixo, em que pé ele está. Em branco
+// quer dizer que a medição não tem esse RC+item — ainda não virou
+// pedido —, e não que a leitura falhou.
+function _rpdPedCel(x){
+  if (!x.pedido) return '<span style="color:var(--tx2)">—</span>';
+  var cor = x.pedStatus === 'emitido' ? 'var(--vd)'
+    : (x.pedStatus === 'memorizado' ? CP_COR_MEM
+       : (x.pedStatus === 'eliminado' ? 'var(--vm)' : 'var(--tx2)'));
+  return '<span style="font-weight:600;color:' + cor + '">' + cpEsc(x.pedido) + '</span>'
+    + (x.pedStatus ? '<div style="font-size:10px;color:' + cor + '">'
+        + cpEsc(x.pedStatus) + '</div>' : '');
+}
+
+function _rpdListaHtml(nome, l, fnFiltrar, fnCopiar, nota){
   var corte = l.slice(0, RPD_LISTA_MAX);
   var h = '<div class="cd" style="border-top:3px solid var(--az)">'
     + '<div class="cd-t" style="justify-content:space-between">'
@@ -31453,13 +31556,15 @@ function _rpdListaHtml(nome, l, fnFiltrar, fnCopiar){
     +     '<button class="btn btn-s" onclick="' + fnCopiar + '()">📋 Copiar</button>'
     +     '<button class="btn btn-s" onclick="' + fnFiltrar + '(\'\')">✕ Fechar</button></span>'
     + '</div>';
+  if (nota) h += '<div style="font-size:11.5px;color:var(--tx2);margin-bottom:.4rem">'
+    + nota + '</div>';
   if (!l.length) {
     return h + '<div style="font-size:12px;color:var(--tx2)">Nenhuma RC neste card.</div></div>';
   }
   h += '<div style="overflow:auto;max-height:520px"><table class="tb"><thead><tr>'
     + '<th>RC</th><th>Item</th><th>Grupo</th><th>Status</th><th>Classificação</th>'
     + '<th>Texto breve</th><th>Fornecedor</th><th style="text-align:right">Preço total</th>'
-    + '<th>Nº acomp.</th></tr></thead><tbody>';
+    + '<th>Nº acomp.</th><th>Pedido</th></tr></thead><tbody>';
   corte.forEach(function(x){
     h += '<tr>'
       + '<td style="font-weight:600">' + cpEsc(x.rc) + '</td>'
@@ -31478,6 +31583,7 @@ function _rpdListaHtml(nome, l, fnFiltrar, fnCopiar){
       +   cpEsc(String(x.forn || '').slice(0, 32)) + '</td>'
       + '<td style="text-align:right;font-size:11px">' + cpEsc(x.precoTot || '') + '</td>'
       + '<td style="font-size:11px">' + cpEsc(x.acomp || '') + '</td>'
+      + '<td style="font-size:11px;white-space:nowrap">' + _rpdPedCel(x) + '</td>'
       + '</tr>';
   });
   return h + '</tbody></table></div>'
@@ -31490,13 +31596,13 @@ function _rpdListaHtml(nome, l, fnFiltrar, fnCopiar){
 
 function _rpdListaTxt(l){
   var cab = ['RC','Item','Grupo','Status','Classificação','Texto breve','Fornecedor',
-             'Preço total','Nº acompanhamento'];
+             'Preço total','Nº acompanhamento','Pedido','Status do pedido'];
   return cab.join('\t') + '\n' + (l || []).map(function(x){
     var cl = x.status !== RPD_ST.ap ? ''
       : (x.catFinal === 'apto' ? 'apto'
          : (x.catFinal === 'naoapto' ? 'não apto' : 'consultar · ' + x.motivo));
     return [x.rc, x.seq, x.grupo, x.status, cl, x.texto, x.forn, x.precoTot,
-            x.acomp || ''].join('\t');
+            x.acomp || '', x.pedido || '', x.pedStatus || ''].join('\t');
   }).join('\n');
 }
 
@@ -31531,6 +31637,13 @@ function rpdDrop(e, qual){
 
 async function rpdAbrir(){
   await rpdCarregarDec();
+  // o índice da medição — é dele que sai a coluna Pedido
+  try {
+    if (typeof rjCarregarPedIx === 'function' && !(_rjPedIx && _rjPedIx.itens)) {
+      await rjCarregarPedIx();
+      if (typeof gpPedidoIxLimpar === 'function') gpPedidoIxLimpar();
+    }
+  } catch (e) { console.warn('rpdAbrir/pedIx:', e); }
   // sem base na sessão, busca a que está guardada — é o que faz a aba
   // abrir pronta em qualquer máquina
   if (!_rpdReap) {
@@ -31799,13 +31912,39 @@ async function rpdDistMover(nome, quantos){
 function rpdDistConta(){
   var a = rpdAnalisar();
   var aptos = rpdLinhasDoFiltro(a, 'apto');
-  var por = {}, sem = 0;
+  var por = {}, sem = 0, vistos = {};
   rpdDistEquipe().forEach(function(n){ por[n] = 0; });
   aptos.forEach(function(x){
+    vistos[x.chave] = 1;
     var d = _rpdDist.itens[x.chave];
     if (d) por[d] = (por[d] || 0) + 1; else sem++;
   });
-  return { por:por, sem:sem, total:aptos.length };
+  // ── O QUE SAIU DOS APTOS DEPOIS DE DISTRIBUÍDO (10/12) ───────
+  // André: "essa mudança de grupo pode acontecer depois que eu já fiz
+  // a distribuição; se eu subir uma nova planilha DADOS REAP ele vai
+  // atualizar os grupos, neste caso como eu faço."
+  //
+  // A atribuição é por RC, então quem já tem dono continua com ele. O
+  // que pode acontecer é a RC deixar de ser apta — e aí ela fica numa
+  // lista à parte, visível, em vez de sumir sem explicação.
+  var orf = [];
+  Object.keys(_rpdDist.itens || {}).forEach(function(k){
+    if (!vistos[k]) orf.push({ chave:k, nome:_rpdDist.itens[k] });
+  });
+  return { por:por, sem:sem, total:aptos.length, orfaos:orf };
+}
+
+// tira da distribuição as RCs que não são mais aptas
+async function rpdDistLimparOrfaos(){
+  var c = rpdDistConta();
+  if (!c.orfaos.length) return 0;
+  c.orfaos.forEach(function(o){ delete _rpdDist.itens[o.chave]; });
+  var ok = await rpdDistGravar();
+  rpeRender(ok
+    ? '<span style="color:var(--vd)">✓ ' + cpNum(c.orfaos.length) + ' RC(s) saíram da '
+      + 'distribuição porque não são mais aptas.</span>'
+    : '<span style="color:var(--vm)">✗ tirei na tela, mas não consegui gravar.</span>');
+  return c.orfaos.length;
 }
 
 // ══════════════════════════════════════════════════════════════════
@@ -31828,6 +31967,12 @@ async function rpeAbrir(){
     await rpdCarregarDec();
     await rpdDistCarregar();
     if (!_rpdReap) await rpdCarregarBase();
+    // o índice da medição — é dele que sai a coluna Pedido
+    if (typeof rjCarregarPedIx === 'function'
+        && !(_rjPedIx && _rjPedIx.itens)) {
+      await rjCarregarPedIx();
+      if (typeof gpPedidoIxLimpar === 'function') gpPedidoIxLimpar();
+    }
   } catch (e) { console.warn('rpeAbrir:', e); }
   rpeRender();
 }
@@ -31905,8 +32050,15 @@ function rpeRender(recado){
     + '<div class="cd-t">✅ APROVADOS · GC LEVEL — ' + cpNum(a.por[RPD_ST.ap])
     +   ' item(ns)</div>'
     + '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:.75rem">'
-    + card('APTOS A SEGUIR PARA REAP', cpNum(a.cat.apto),
-        'grupo comprador da Level', 'var(--vd)', 'apto')
+    + card('APTOS A SEGUIR PARA REAP', cpNum(a.emissao.falta),
+        (a.emissao.emitidos || a.emissao.memorizados)
+          ? '<span style="color:var(--vd)">' + cpNum(a.emissao.emitidos) + ' emitido(s)</span>'
+            + ' · <span style="color:' + CP_COR_MEM + '">' + cpNum(a.emissao.memorizados)
+            + ' memorizado(s)</span>'
+            + (a.emissao.eliminados ? ' · <span style="color:var(--vm)">'
+                + cpNum(a.emissao.eliminados) + ' eliminado(s)</span>' : '')
+          : 'de ' + cpNum(a.cat.apto) + ' aptos — nenhum pedido ainda',
+        'var(--vd)', 'apto')
     + card('NÃO APTOS', cpNum(a.cat.naoapto), 'INEX e FAST', 'var(--vm)', 'naoapto')
     + card('ITENS A CONSULTAR', cpNum(a.cat.consultar),
         a.semAcomp ? cpNum(a.semAcomp) + ' sem resposta ainda' : 'todos respondidos',
@@ -31915,6 +32067,17 @@ function rpeRender(recado){
         a.mudouPetroLevel ? cpNum(a.mudouPetroLevel) + ' viraram Level' : 'nenhum virou Level',
         a.mudou ? 'var(--am)' : 'var(--vd)', 'mudou')
     + '</div>'
+    + '<div style="font-size:11px;color:var(--tx2);margin-top:.5rem;line-height:1.7">'
+    +   'O card <strong>Aptos a seguir para Reap</strong> mostra quantos ainda '
+    +   '<strong>faltam emitir</strong>, dos ' + cpNum(a.cat.apto) + ' aptos. O número do '
+    +   'pedido e o status saem da <strong>medição subida no Controle de Pedidos</strong>, '
+    +   'pela chave RC+item'
+    +   ((_rjPedIx && _rjPedIx.atualizadoEm)
+          ? ' — a última é de <strong>'
+            + cpEsc(cpDataBR(String(_rjPedIx.atualizadoEm).slice(0, 10))) + '</strong>'
+            + (_rjPedIx.arquivo ? ' (' + cpEsc(_rjPedIx.arquivo) + ')' : '')
+          : ' — <span style="color:var(--am)">nenhuma medição lida ainda nesta sessão</span>')
+    +   '.</div>'
     + (recado ? '<div style="font-size:11.5px;margin-top:.5rem">' + recado + '</div>' : '')
     + '</div>';
   box.innerHTML = h;
@@ -31926,7 +32089,23 @@ function rpeRender(recado){
     else {
       var cfg = RPD_FILTROS[_rpeFiltro];
       var l = rpdLinhasDoFiltro(a, _rpeFiltro);
-      lista.innerHTML = _rpdListaHtml(cfg ? cfg.nome : '', l, 'rpeFiltrar', 'rpeCopiarLista');
+      var nota = '';
+      if (_rpeFiltro === 'apto') {
+        // o card conta quem falta emitir; a lista traz os 269 aptos, e
+        // sem isto escrito os dois números pareceriam brigar
+        l = l.slice().sort(function(x, y){
+          var px = x.pedido ? 1 : 0, py = y.pedido ? 1 : 0;
+          if (px !== py) return px - py;
+          return String(x.rc).localeCompare(String(y.rc));
+        });
+        nota = 'Os <strong>' + cpNum(l.length) + '</strong> aptos, com quem ainda falta '
+          + 'emitir na frente — <strong>' + cpNum(a.emissao.falta) + '</strong> sem pedido, '
+          + '<strong>' + cpNum(a.emissao.emitidos) + '</strong> emitido(s) e <strong>'
+          + cpNum(a.emissao.memorizados) + '</strong> memorizado(s), pela medição do '
+          + 'Controle de Pedidos.';
+      }
+      lista.innerHTML = _rpdListaHtml(cfg ? cfg.nome : '', l, 'rpeFiltrar', 'rpeCopiarLista',
+        nota);
     }
   }
   rpdRenderConsultar(a, 'rpe-consultar', _rpeFiltro);
@@ -31981,10 +32160,22 @@ function rpeRenderDist(a){
   });
   h += '</div>'
     + (c.sem ? '<div style="font-size:11.5px;color:var(--am);margin-top:.5rem">⚠ <strong>'
-        + cpNum(c.sem) + '</strong> item(ns) ainda sem comprador — eles saem com a coluna E '
-        + 'em branco.</div>'
+        + cpNum(c.sem) + '</strong> item(ns) ainda sem comprador — clique em '
+        + '<strong>Distribuir o que falta</strong>; quem já tem dono não se mexe.</div>'
       : '<div style="font-size:11.5px;color:var(--vd);margin-top:.5rem">✓ todos os aptos '
         + 'têm comprador.</div>')
+    + ((c.orfaos || []).length
+        ? '<div style="font-size:11.5px;color:var(--vm);margin-top:.4rem">⚠ <strong>'
+          + cpNum(c.orfaos.length) + '</strong> RC(s) que você já tinha distribuído '
+          + '<strong>não estão mais nos aptos</strong> (mudaram de grupo, viraram não aptas '
+          + 'ou foram para consulta): '
+          + cpEsc(c.orfaos.slice(0, 6).map(function(o){ return o.chave + ' → ' + o.nome; })
+              .join(' · '))
+          + (c.orfaos.length > 6 ? ' e mais ' + cpNum(c.orfaos.length - 6) : '')
+          + '. <button class="btn btn-s" style="padding:1px 8px;font-size:11px;'
+          + 'border-color:var(--vm);color:var(--vm)" onclick="rpdDistLimparOrfaos()">'
+          + '🧹 tirar da distribuição</button></div>'
+        : '')
     + '</div>';
   box.innerHTML = h;
 }
@@ -32008,7 +32199,7 @@ function rpeExportar(){
     var a = rpdAnalisar();
     if (!a.ok) { alert('Nenhum lote carregado.'); return null; }
     var l = rpdLinhasDoFiltro(a, 'dangelo');
-    var m = rpdMontarPlanilha(l);
+    var m = rpdMontarPlanilha(l, RPD_EXCEL_PEDIDO);
     var wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, m.ws, 'Emissão de pedidos');
     var nome = 'Reap_Emissao_pedidos_'
@@ -32250,12 +32441,20 @@ var RPD_EXCEL_EXTRA = [
   { t:'Motivo da consulta',    wch:18, v:function(l){ return l.motivo || ''; } }
 ];
 
+// Só a aba Emissão de pedidos leva estas duas: a exportação do
+// Reaproveitamento · Dangelo tem as 29 colunas que ele ditou, e não
+// mexo nelas.
+var RPD_EXCEL_PEDIDO = [
+  { t:'Pedido',                wch:14, v:function(l){ return l.pedido || ''; } },
+  { t:'Status do pedido',      wch:14, v:function(l){ return l.pedStatus || ''; } }
+];
+
 // Sem argumento, a planilha inteira; com uma lista, só ela — é assim
 // que a aba Emissão de pedidos exporta só o que foi para o Dangelo.
-function rpdMontarPlanilha(sol){
+function rpdMontarPlanilha(sol, extra){
   var a = rpdAnalisar();
   if (!a.ok) return null;
-  var cols = RPD_EXCEL_COLS.concat(RPD_EXCEL_EXTRA);
+  var cols = RPD_EXCEL_COLS.concat(RPD_EXCEL_EXTRA).concat(extra || []);
   var aoa = [cols.map(function(c){ return c.t; })];
   // na ordem do status e, dentro dele, por RC
   var ordem = [RPD_ST.ap, RPD_ST.apP, RPD_ST.pend, RPD_ST.rej];
