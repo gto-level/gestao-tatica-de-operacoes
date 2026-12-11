@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '11/12 06:25';
+var GTO_BUILD = '11/12 10:20';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -55451,6 +55451,56 @@ async function nrDeletarItem(chave){
   nrRender();
 }
 
+// ══ REABRIR UM ITEM CONCLUÍDO (11/12) ══════════════════════════
+//
+// André: "no card Nova Reserva foi concluída a RC 36599881-20; eu
+// preciso reabrir esta RC dentro do card."
+//
+// Concluir grava uma data em 'finalizado' — é ela que tira o item da
+// lista de pendentes. Reabrir é limpar essa data, na memória e no
+// Firebase, e o item volta para a fila como estava.
+//
+// A AÇÃO REGISTRADA NA PRODUÇÃO DO DIA NÃO É APAGADA: ela é o que a
+// pessoa fez naquele dia, e sumir com ela por causa de uma reabertura
+// mudaria o fechamento de um dia que já passou. Quem reabre vê isso
+// escrito antes de confirmar.
+var _nrVerConcl = false;
+
+function nrVerConcluidos(){
+  _nrVerConcl = !_nrVerConcl;
+  nrRender();
+}
+
+async function nrReabrir(chave){
+  const r = (_nrItens || []).find(x => nrChave(x.rc, x.item) === chave);
+  if (!r) return;
+  const m = _nrDados[chave] || {};
+  if (!m.finalizado) { alert('Este item já está em aberto na Nova Reserva.'); return; }
+  if (!confirm('Reabrir na Nova Reserva a RC ' + (r.rc || '')
+      + (r.item ? ' / item ' + r.item : '') + '?\n\n'
+      + 'Ele volta para a lista de pendentes, com o mesmo prazo de antes.\n'
+      + 'A ação registrada na produção do dia em que foi concluído continua lá — '
+      + 'aqui muda só o status deste card.')) return;
+  m.finalizado = '';
+  if (!m.status) m.status = 'AG. TRATAMENTO';
+  _nrDados[chave] = m;
+  try { if (typeof _govDados !== 'undefined' && _govDados[chave])
+    _govDados[chave].finalizado = ''; } catch (e) {}
+  try {
+    const db = getDB();
+    if (db) {
+      await db.collection('gov_nr').doc(chave.replace(/[|]/g, '_'))
+        .set({ chave:chave, finalizado:'', _manual:true,
+               reabertoEm:new Date().toISOString(),
+               reabertoPor:(typeof cpQuem === 'function' ? cpQuem() : '') }, { merge:true });
+      await nrSalvarItensFirebase();
+    }
+  } catch (e) { console.warn('nrReabrir:', e); alert('Reabri na tela, mas não consegui '
+    + 'gravar no Firebase: ' + (e && e.message ? e.message : e)); }
+  _nrVerConcl = false;
+  nrRender();
+}
+
 function nrRender(){
   const tbody = document.getElementById('nr-tbody');
   if(!tbody) return;
@@ -55467,19 +55517,34 @@ function nrRender(){
   if(kEl) kEl.innerHTML =
     '<div class="kc"><div class="kn" style="color:#6D28D9">'+_nrItens.length+'</div><div class="kl">Total</div></div>'+
     '<div class="kc"><div class="kn" style="color:var(--am)">'+emAberto+'</div><div class="kl">Em Aberto<br><span style="font-size:10px;color:var(--vm);font-weight:600">'+atrasado+' atrasado'+(atrasado!==1?'s':'')+' · '+agacao+' ag. ação</span></div></div>'+
-    '<div class="kc"><div class="kn" style="color:var(--vd)">'+concluido+'</div><div class="kl">Concluídos<br><span style="font-size:10px;color:var(--tx2);font-weight:600">migram p/ aba Concluídos</span></div></div>';
+    '<div class="kc" onclick="nrVerConcluidos()" title="clique para ver os concluídos e '
+      + 'reabrir, se precisar" style="cursor:pointer'
+      + (_nrVerConcl ? ';outline:2px solid var(--vd);outline-offset:2px' : '') + '">'
+      + '<div class="kn" style="color:var(--vd)">'+concluido+'</div><div class="kl">Concluídos'
+      + (_nrVerConcl ? ' ▾' : '')
+      + '<br><span style="font-size:10px;color:var(--tx2);font-weight:600">'
+      + (_nrVerConcl ? 'clique para voltar aos pendentes' : 'clique para ver e reabrir')
+      + '</span></div></div>';
 
-  // Só itens não finalizados (finalizados migram para Concluídos)
-  const base = _nrItens.filter(r => !(_nrDados[nrChave(r.rc,r.item)]?.finalizado));
+  // Só itens não finalizados (finalizados migram para Concluídos).
+  // 11/12: clicando no card Concluídos a lista passa a ser a deles, com
+  // o botão de reabrir.
+  const base = _nrItens.filter(r => {
+    const fin = !!(_nrDados[nrChave(r.rc,r.item)]?.finalizado);
+    return _nrVerConcl ? fin : !fin;
+  });
   if(!base.length){
-    tbody.innerHTML = '<tr><td colspan="9" style="text-align:center;color:var(--tx2);padding:1.5rem">Nenhum item pendente. Importe uma planilha ou adicione itens.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="9" style="text-align:center;color:var(--tx2);padding:1.5rem">'
+      + (_nrVerConcl ? 'Nenhum item concluído ainda.'
+                     : 'Nenhum item pendente. Importe uma planilha ou adicione itens.')
+      + '</td></tr>';
     _govFabInit('gov-fnr', [], nrRender);
     return;
   }
   // Filtro de combinação (Status Patec x Fila Levelboard x Status x Analista) — mesmo motor das outras abas
   var _fabMeta = base.map(function(r){
     var m=_nrDados[nrChave(r.rc,r.item)]||{};
-    var scalc = nrCalcStatus(m.envio||'', '');
+    var scalc = nrCalcStatus(m.envio||'', m.finalizado||'');
     var rr = (_radarDados||[]).find(function(x){ return String(x.rc||'').trim()===String(r.rc||'').trim(); });
     return { r:r,
       statusPatec: (rr && String(rr.status_patec||'').trim()) || 'Nova Reserva',
@@ -55497,7 +55562,7 @@ function nrRender(){
     const ch = nrChave(r.rc, r.item); const m = _nrDados[ch] || {};
     const envio = m.envio || '';
     const prazo = nrCalcPrazo(envio);
-    const statusCalc = nrCalcStatus(envio, '');
+    const statusCalc = nrCalcStatus(envio, m.finalizado || '');
     const gm = (_radarDados||[]).find(x=>String(x.rc||'').trim()===String(r.rc||'').trim()&&x.grupo_merc)?.grupo_merc || '—';
     return '<tr>'+
       '<td style="font-size:11px">'+(r.analista||'—')+'</td>'+
@@ -55507,7 +55572,9 @@ function nrRender(){
       '<td style="font-size:11px;'+(prazo?'font-weight:600':'color:var(--tx2)')+'">'+(prazo?fmtBR(prazo):'—')+'</td>'+
       '<td style="font-size:11px;'+govCorStatus(statusCalc)+'">'+(statusCalc||'—')+'</td>'+
       '<td style="text-align:center;white-space:nowrap">'+
-        '<button onclick="nrConcluir(\''+ch.replace(/'/g,"\\'")+'\')" title="Registrar a decisão final" style="background:#F1EAFB;border:1.5px solid #6D28D9;border-radius:6px;padding:3px 8px;cursor:pointer;font-size:10px;font-weight:700;color:#6D28D9;white-space:nowrap;margin-right:4px">🏁 Concluir</button>'+
+        (m.finalizado
+          ? '<button onclick="nrReabrir(\''+ch.replace(/'/g,"\\'")+'\')" title="Devolver o item para a fila de pendentes" style="background:var(--amc);border:1.5px solid var(--am);border-radius:6px;padding:3px 8px;cursor:pointer;font-size:10px;font-weight:700;color:var(--am);white-space:nowrap;margin-right:4px">↩ Reabrir</button>'
+          : '<button onclick="nrConcluir(\''+ch.replace(/'/g,"\\'")+'\')" title="Registrar a decisão final" style="background:#F1EAFB;border:1.5px solid #6D28D9;border-radius:6px;padding:3px 8px;cursor:pointer;font-size:10px;font-weight:700;color:#6D28D9;white-space:nowrap;margin-right:4px">🏁 Concluir</button>')+
         '<button onclick="abrirHistoricoRC(\''+(r.rc||'')+'\')" title="Ver histórico de ações" style="background:var(--azc);border:1.5px solid var(--azm);border-radius:6px;padding:3px 8px;cursor:pointer;font-size:10px;font-weight:700;color:var(--azm);white-space:nowrap">📋 Histórico</button>'+
         ((_authPerfil&&_authPerfil.perfil==='adm')?'<button onclick="nrDeletarItem(\''+ch.replace(/'/g,"\\'")+'\')" title="Excluir item da Nova Reserva" style="background:var(--vmc,#fee2e2);border:1.5px solid var(--vm,#dc2626);border-radius:6px;padding:3px 7px;cursor:pointer;font-size:12px;margin-left:4px">🗑️</button>':'')+
       '</td>'+
