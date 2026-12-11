@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '11/12 10:20';
+var GTO_BUILD = '11/12 11:05';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -8707,6 +8707,10 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--azm);box
         <div style="margin-bottom:.75rem;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
           <button class="btn btn-p" style="font-size:11px" onclick="nrAbrirModal()">＋ Adicionar item</button>
           <button class="btn btn-g" style="font-size:11px" onclick="nrAbrirImport()">📤 Importar planilha</button>
+          <!-- 11/12: a porta para reabrir um item concluído. Antes só
+               existia no card de KPI, que nasce escondido. -->
+          <button class="btn btn-s" id="nr-btn-concl" style="font-size:11px"
+                  onclick="nrVerConcluidos()">✅ Ver concluídos</button>
         </div>
 
         <!-- Modal adicionar -->
@@ -55514,6 +55518,16 @@ function nrRender(){
     if(st==='ATRASADO') atrasado++; else agacao++;
   });
   const kEl = document.getElementById('nr-kpis');
+  // nasciam com display:none e nunca eram mostrados — era por isso que
+  // o caminho para reabrir não aparecia na tela (11/12)
+  if(kEl) kEl.style.display = _nrItens.length ? '' : 'none';
+  const bConcl = document.getElementById('nr-btn-concl');
+  if(bConcl){
+    bConcl.textContent = _nrVerConcl
+      ? '↩ Voltar aos pendentes'
+      : '✅ Ver concluídos (' + concluido + ')';
+    bConcl.style.display = (concluido || _nrVerConcl) ? '' : 'none';
+  }
   if(kEl) kEl.innerHTML =
     '<div class="kc"><div class="kn" style="color:#6D28D9">'+_nrItens.length+'</div><div class="kl">Total</div></div>'+
     '<div class="kc"><div class="kn" style="color:var(--am)">'+emAberto+'</div><div class="kl">Em Aberto<br><span style="font-size:10px;color:var(--vm);font-weight:600">'+atrasado+' atrasado'+(atrasado!==1?'s':'')+' · '+agacao+' ag. ação</span></div></div>'+
@@ -55598,7 +55612,24 @@ async function nrAdicionarItem(){
   const err = document.getElementById('nr-modal-erro');
   if(!rc){ if(err){ err.textContent='Informe a RC.'; err.style.display='block'; } return; }
   const chave = nrChave(rc, item);
-  if(_nrItens.find(x=>nrChave(x.rc,x.item)===chave)){ if(err){ err.textContent='Item já existe nesta aba.'; err.style.display='block'; } return; }
+  if(_nrItens.find(x=>nrChave(x.rc,x.item)===chave)){
+    // 11/12 — quando o item já existe E está concluído, o caminho que
+    // ele quer é reabrir, não adicionar de novo. Era aqui que a tela
+    // dizia só "item já existe" e o deixava sem saída.
+    const _jaConcl = !!(_nrDados[chave] && _nrDados[chave].finalizado);
+    if(err){
+      err.innerHTML = _jaConcl
+        ? 'Esta RC já está na Nova Reserva e foi <strong>concluída</strong> em '
+          + fmtBR(_nrDados[chave].finalizado) + '. '
+          + '<button class="btn btn-s" style="font-size:10px;padding:2px 8px;'
+          + 'border-color:var(--am);color:var(--am);font-weight:700" '
+          + 'onclick="nrFecharModal();nrReabrir(\'' + chave.replace(/'/g, "\\'")
+          + '\')">↩ Reabrir este item</button>'
+        : 'Item já existe nesta aba.';
+      err.style.display='block';
+    }
+    return;
+  }
   const envio = _nrHojeISO();
   _nrItens.push({ rc, item, analista });
   _nrDados[chave] = { envio, finalizado:'', comentario, desfecho:'', status:'AG. TRATAMENTO' };
