@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '14/12 17:25';
+var GTO_BUILD = '14/12 18:10';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -14962,14 +14962,26 @@ function cpLerMedicao(linhas, dataAlvo, cortarEliminados){
 // e deixar parecer que ninguém fez reaproveitamento.
 function cpFeitoDet(o){
   var d = o || {};
+  // 14/12 — entrou o Procureon. Dia gravado antes disso não tem o
+  // campo: fica 0 e o mapa continua como estava, sem reescrever nada.
   return { total:Math.max(0, Math.round(+d.total || 0)),
            reap: Math.max(0, Math.round(+d.reap  || 0)),
+           prc:  Math.max(0, Math.round(+d.prc   || 0)),
            mapa: Math.max(0, Math.round(+d.mapa  || 0)),
            lote: String(d.lote || ''), semBase: !!d.semBase };
 }
 
+// 14/12 — André: "no Controle de Pedidos eu preciso também saber
+// quantos % é do Procureon." Então a origem do pedido feito passa a
+// ter três caminhos, sempre pela chave RC+item:
+//   está no lote do Reaproveitamento → reaproveitamento
+//   senão, está no relatório do Procureon → procureon
+//   o resto → mapa
+// A ordem importa só quando a mesma RC aparece nas duas bases, o que
+// é raro; quando acontece, o reap vence porque é o processo que já
+// tinha preço e virou pedido por ali.
 async function cpClassificarFeitos(med){
-  var o = { total:0, reap:0, mapa:0, lote:'', semBase:false };
+  var o = { total:0, reap:0, prc:0, mapa:0, lote:'', semBase:false };
   try {
     var itens = (med && med.itensFeitos) || [];
     o.total = itens.length;
@@ -14979,15 +14991,31 @@ async function cpClassificarFeitos(med){
         && !(_rpdReap && _rpdReap.linhas && _rpdReap.linhas.length)) {
       try { await rpdCarregarBase(); } catch (e1) {}
     }
+    if (typeof prcCarregarBase === 'function'
+        && !(typeof _prcBase !== 'undefined' && _prcBase && _prcBase.linhas
+             && _prcBase.linhas.length)) {
+      try { await prcCarregarBase(); } catch (e2) {}
+    }
     var set = {}, n = 0;
     ((_rpdReap && _rpdReap.linhas) || []).forEach(function(l){
       if (l.chave && !set[l.chave]) { set[l.chave] = 1; n++; }
     });
+    var setP = {}, nP = 0;
+    try {
+      ((typeof _prcBase !== 'undefined' && _prcBase && _prcBase.linhas) || [])
+        .forEach(function(l){
+          var k = rpdChaveDe(l.rc, l.seq);
+          if (k && !setP[k]) { setP[k] = 1; nP++; }
+        });
+    } catch (e3) {}
     o.lote = (_rpdReap && _rpdReap.lote) || '';
-    if (!n) { o.semBase = true; return o; }
+    // sem NENHUMA das duas bases não dá para dividir nada
+    if (!n && !nP) { o.semBase = true; return o; }
     itens.forEach(function(i){
       var ch = rpdChaveDe(i.rc, i.item);
-      if (ch && set[ch]) o.reap++; else o.mapa++;
+      if (ch && set[ch]) o.reap++;
+      else if (ch && setP[ch]) o.prc++;
+      else o.mapa++;
     });
   } catch (e) { console.warn('cpClassificarFeitos:', e); o.semBase = true; }
   return o;
@@ -15494,12 +15522,16 @@ function cpMedidor(rot, feito, alvo, sufixo){
 }
 
 // a mesma linha nos dois cards: quanto é mapa, quanto é reap
-function _cpLinhaMix(nMapa, nReap, total){
+function _cpLinhaMix(nMapa, nReap, total, nPrc){
   if (!total) return '';
   return '<div style="margin-top:2px">'
     + '<strong style="color:var(--az)">' + cpPctTxt(cpPct(nMapa, total)) + '</strong> mapa'
     + ' · <strong style="color:var(--vd)">' + cpPctTxt(cpPct(nReap, total)) + '</strong>'
-    + ' reaproveitamento</div>';
+    + ' reaproveitamento'
+    + (nPrc === undefined ? ''
+        : ' · <strong style="color:var(--azm)">' + cpPctTxt(cpPct(nPrc, total))
+          + '</strong> procureon')
+    + '</div>';
 }
 
 function cpRender(){
@@ -15545,7 +15577,7 @@ function cpRender(){
     + card('FEITOS ATÉ AGORA', cpNum(feito),
         cpNum(tt.memorizado) + ' memorizados · ' + cpNum(tt.emitido) + ' emitidos'
         + (fd.total && !fd.semBase
-            ? _cpLinhaMix(fd.mapa, fd.reap, fd.total)
+            ? _cpLinhaMix(fd.mapa, fd.reap, fd.total, fd.prc)
             : (feito
                 ? '<div style="margin-top:2px;color:var(--am)">sem o lote do '
                   + 'Reaproveitamento carregado, não dá para dizer o que é mapa</div>'
@@ -15575,10 +15607,12 @@ function cpRender(){
           + cpNum(detTotal) + ', e é esse o percentual do card '
           + '<strong>Possibilidades de pedido</strong>.'
           + (fd.total && !fd.semBase
-              ? ' Já o do card <strong>Feitos até agora</strong> é do que foi feito: '
-                + '<strong>' + cpNum(fd.reap) + '</strong> de ' + cpNum(fd.total)
-                + ' estão no lote ' + (fd.lote ? cpEsc(fd.lote) + ' ' : '')
-                + 'do Reaproveitamento (pela chave RC+item); o resto conta como mapa.'
+              ? ' Já o do card <strong>Feitos até agora</strong> é do que foi feito, pela '
+                + 'chave RC+item: <strong>' + cpNum(fd.reap) + '</strong> de '
+                + cpNum(fd.total) + ' estão no lote '
+                + (fd.lote ? cpEsc(fd.lote) + ' ' : '') + 'do Reaproveitamento e '
+                + '<strong>' + cpNum(fd.prc) + '</strong> no relatório do Procureon; o '
+                + 'resto conta como mapa.'
               : '')
           + (detTotal !== poss
               ? ' <span style="color:var(--am)">⚠ A soma das filas (' + cpNum(detTotal)
