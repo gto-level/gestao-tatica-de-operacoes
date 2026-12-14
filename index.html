@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '14/12 15:10';
+var GTO_BUILD = '14/12 16:05';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -22174,7 +22174,9 @@ var GOV_CARDS = [
   // 02/12 — o desfecho dos itens que o Status B concluiu como PATEC
   { chave:'sbpatec',    nome:'Status B - Tratativa PATEC',  cor:'var(--azm)', fundo:'var(--azc)', proprio:true },
   // 11/12 — o acompanhamento dos aptos do reaproveitamento
-  { chave:'reap',       nome:'Reaproveitamento',            cor:'var(--vd)',  fundo:'var(--vdc)', proprio:true }
+  { chave:'reap',       nome:'Reaproveitamento',            cor:'var(--vd)',  fundo:'var(--vdc)', proprio:true },
+  // 14/12 — o relatório do Procureon, com os três cards dentro
+  { chave:'procureon',  nome:'Procureon',                   cor:'var(--azm)', fundo:'var(--azc)', proprio:true }
 ];
 // Os cards que vêm do MAPA — são os que passam pela distribuição e,
 // por isso, têm dono e número de pedido para mostrar. Os outros
@@ -22192,7 +22194,7 @@ var GOV_LINHAS = [
   ['emitir','patec','patecman','negociar','dpv','cockpit'],
   ['pateciden','patecgm','rejeitados','rejsup','statusb','memorizados'],
   // o Tratativa PATEC fica logo depois do Status B, que é de onde ele vem
-  ['sbpatec','reap']
+  ['sbpatec','reap','procureon']
 ];
 function govLinhasDeCards(){
   var achado = {}, linhas = [];
@@ -25274,12 +25276,13 @@ function prcColsDo(k){
   });
 }
 // o que a célula especial mostra
-function prcCelula(c, x){
+function prcCelula(c, x, fnConc){
   if (c.k === '_conc') {
     var ch = cpEsc(prcChave(x)).replace(/'/g, "\\'");
     var v = prcConcDe(x);
     var cor = v === 'apto' ? 'var(--vd)' : (v === 'naoapto' ? 'var(--vm)' : 'var(--tx2)');
-    return '<td><select onchange="prcSalvarConc(\'' + ch + '\',this.value)"'
+    return '<td><select onchange="' + (fnConc || 'prcSalvarConc') + '(\'' + ch
+      + '\',this.value)"'
       + ' style="font-size:11.5px;padding:3px 6px;font-weight:600;border:1.5px solid '
       + (v ? cor : 'var(--brd)') + ';border-radius:6px;color:' + cor + '">'
       + '<option value="">— escolha —</option>'
@@ -25768,6 +25771,127 @@ function rphRender(recado){
   }
 }
 
+// ══ GOVERNANÇA · PROCUREON (14/12) ═════════════════════════════
+//
+// André: "precisamos criar um card chamado Procureon dentro da
+// Governança, com o total de itens, e ao clicar nele abrir conforme a
+// foto — neste caso o card principal fica com 105, e quando abre a
+// gente identifica onde está cada RC."
+//
+// O card principal conta o que está EM CONTA (apto + os dois de
+// verificar). Dentro, os mesmos três cards da aba, clicáveis, e a
+// lista de quem está em cada um. A conta é a mesma função da aba: aqui
+// não existe conta própria.
+var _prcGovFiltro = '';
+
+function prcGovFiltrar(k){
+  _prcGovFiltro = (_prcGovFiltro === k) ? '' : (k || '');
+  try { gpRenderDetalhe(); } catch (e) { console.warn('prcGovFiltrar:', e); }
+}
+
+async function prcGovConc(chave, valor){
+  await prcSalvarConc(chave, valor);
+  try { gpRender(); gpRenderDetalhe(); } catch (e) {}
+}
+
+function gpHtmlProcureon(){
+  var c = null;
+  try { c = prcContar(); } catch (e) { c = null; }
+  var emConta = c ? (c.apto + c.idsim + c.idnao) : 0;
+  var h = '<div class="cd"><div class="cd-t" style="justify-content:space-between">'
+    + '<span>🧾 Procureon — ' + cpNum(emConta) + ' item(ns) em conta'
+    +   (c ? ' · ' + cpNum(c.nPros) + ' PRO(s) e ' + cpNum(c.nRcs) + ' RC(s)' : '') + '</span>'
+    + '<span style="display:flex;gap:8px">'
+    +   (emConta ? '<button class="btn btn-s" onclick="prcExportar()">⬇ Baixar Excel</button>'
+                 : '')
+    +   '<button class="btn btn-s" onclick="gpAbrirCard(\'procureon\')">✕ Fechar</button>'
+    + '</span></div>';
+  if (!c || !c.total) {
+    return h + '<div style="font-size:12px;color:var(--tx2)">Nenhum relatório carregado. '
+      + 'Suba a planilha em <strong>Controle de Pedidos › Procureon</strong>.</div></div>';
+  }
+  h += '<div style="font-size:11px;color:var(--tx2);line-height:1.8;margin-bottom:.7rem">'
+    + 'Os três cards valem só para <strong>cotação não deserta</strong> e <strong>com data '
+    + 'em APROVADO_EM</strong>. Clique em um deles para ver em qual situação está cada RC. '
+    + 'No <strong>APTO</strong>, o número grande é o que <strong>falta emitir</strong>: o '
+    + 'pedido vem da medição (RC+item) e o Q18 vem do ID SAP do fornecedor.'
+    + '</div>';
+  var card = function(x){
+    var n = c[x.k] || 0;
+    var sel = _prcGovFiltro === x.k;
+    var val = n, sub = x.sub;
+    if (x.k === 'apto') {
+      val = c.emi.falta;
+      sub = n
+        ? '<strong style="color:var(--vd)">' + cpNum(c.emi.emitido) + '</strong> emitido(s)'
+          + (c.emi.memorizado ? ' · <strong style="color:' + CP_COR_MEM + '">'
+              + cpNum(c.emi.memorizado) + '</strong> memorizado(s)' : '')
+          + ' · <strong style="color:var(--vm)">' + cpNum(c.emi.naoemitir) + '</strong>'
+          + ' não seguem (Q18)<div style="margin-top:2px">de ' + cpNum(n) + ' aptos</div>'
+        : x.sub;
+    }
+    return '<div class="kc" onclick="prcGovFiltrar(\'' + x.k + '\')"'
+      + ' title="clique para ver as RCs deste card"'
+      + ' style="cursor:pointer;border-top-color:' + x.cor + ';'
+      + (sel ? 'outline:2px solid ' + x.cor + ';outline-offset:2px' : '') + '">'
+      + '<div class="kc-l">' + cpEsc(x.nome) + (sel ? ' ▾' : '') + '</div>'
+      + '<div class="kc-v" style="color:' + x.cor + '">' + cpNum(val) + '</div>'
+      + '<div class="kc-s">' + sub + '</div></div>';
+  };
+  h += '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));'
+    + 'gap:.75rem">' + PRC_CARDS.map(card).join('') + '</div>';
+  if (c.fora) {
+    var mot = Object.keys(c.motivos).sort(function(a, b){
+      return c.motivos[b] - c.motivos[a]; });
+    h += '<div style="font-size:11px;color:var(--tx2);margin-top:.6rem;line-height:1.7">'
+      + '<strong>' + cpNum(c.fora) + '</strong> linha(s) do relatório ficaram fora dos três '
+      + 'cards: ' + mot.map(function(m){
+          return cpEsc(m) + ' <strong>' + cpNum(c.motivos[m]) + '</strong>'; }).join(' · ')
+      + '.</div>';
+  }
+  // ── a lista do card escolhido ────────────────────────────────
+  if (_prcGovFiltro) {
+    var cfg = PRC_CARDS.filter(function(x){ return x.k === _prcGovFiltro; })[0];
+    var l = prcLinhasDo(_prcGovFiltro);
+    var cols = prcColsDo(_prcGovFiltro);
+    h += '<div style="margin-top:.9rem;border-top:1px solid var(--brd);padding-top:.7rem">'
+      + '<div style="display:flex;justify-content:space-between;align-items:center;'
+      +   'flex-wrap:wrap;gap:8px;margin-bottom:.5rem">'
+      +   '<strong style="font-size:12px;color:' + cfg.cor + '">' + cpEsc(cfg.nome) + ' — '
+      +     cpNum(l.length) + '</strong>'
+      +   '<button class="btn btn-s" onclick="prcGovFiltrar(\'' + _prcGovFiltro
+      +     '\')">✕ Fechar a lista</button>'
+      + '</div>';
+    if (!l.length) {
+      h += '<div style="font-size:12px;color:var(--tx2)">Nenhuma linha neste card.</div>';
+    } else {
+      h += '<div style="overflow:auto;max-height:460px"><table><thead><tr>'
+        + cols.map(function(x){ return '<th>' + cpEsc(x.t) + '</th>'; }).join('')
+        + '</tr></thead><tbody>'
+        + l.slice(0, PRC_LISTA_MAX).map(function(x){
+            return '<tr>' + cols.map(function(cc){
+              var esp = prcCelula(cc, x, 'prcGovConc');
+              if (esp !== null) return esp;
+              var v = x[cc.k] || '';
+              if (cc.k === 'pro' || cc.k === 'rc')
+                return '<td style="font-weight:600;color:var(--az)">' + cpEsc(v) + '</td>';
+              if (cc.k === 'obs' || cc.k === 'texto')
+                return '<td style="font-size:10.5px;max-width:' + cc.w + ';'
+                  + 'white-space:normal;word-break:break-word">'
+                  + cpEsc(String(v).replace(/\s+/g, ' ').slice(0, 120)) + '</td>';
+              return '<td style="font-size:11px">' + cpEsc(v) + '</td>';
+            }).join('') + '</tr>';
+          }).join('')
+        + '</tbody></table></div>'
+        + (l.length > PRC_LISTA_MAX
+            ? '<div style="font-size:11px;color:var(--am);margin-top:5px">Mostrando as '
+              + cpNum(PRC_LISTA_MAX) + ' primeiras de ' + cpNum(l.length) + '.</div>' : '');
+    }
+    h += '</div>';
+  }
+  return h + '</div>';
+}
+
 function gpHtmlReap(){
   var l = rpgLinhas();
   var semSt = l.filter(function(x){ return !x.st; }).length;
@@ -25864,6 +25988,9 @@ function gpContar(){
   c.statusb     = gpSBPendentes().length;
   c.sbpatec     = sbpAbertos().length;
   c.reap        = rpgItens().length;
+  c.procureon   = (function(){
+    try { var x = prcContar(); return x.apto + x.idsim + x.idnao; } catch (e) { return 0; }
+  })();
   return { por:c, vindos:vindos, aguardando:aguardando, comData:comData, origem:origem };
 }
 
@@ -25941,6 +26068,16 @@ function gpRender(){
       + (x.chave === 'rejeitados' && !_gpRej.lidas
           ? '<div style="font-size:10px;color:var(--tx2);margin-top:4px">'
             + 'suba a planilha em Controle de Pedidos › Rejeite</div>'
+          : '')
+      + (x.chave === 'procureon'
+          ? (function(){
+              var c = null;
+              try { c = prcContar(); } catch (e) {}
+              return '<div style="font-size:10px;color:var(--tx2);margin-top:4px">'
+                + (c && (c.apto + c.idsim + c.idnao)
+                    ? cpNum(c.emi.falta) + ' falta(m) emitir'
+                    : 'suba o relatório em Controle de Pedidos') + '</div>';
+            })()
           : '')
       + (x.chave === 'reap'
           ? (function(){
@@ -26040,6 +26177,23 @@ async function gpAbrirCard(ch){
       gpRender();
     }
   }
+  // O Procureon lê o relatório guardado, as conclusões, a medição e a
+  // Q18 — as mesmas pontes da aba.
+  if (_gpCard === 'procureon') {
+    var _pre = gpContar().por.procureon;
+    try {
+      if (typeof _prcBase === 'undefined' || !_prcBase) await prcCarregarBase();
+      await prcCarregarDec();
+      if (typeof rjCarregarPedIx === 'function' && !(_rjPedIx && _rjPedIx.itens)) {
+        await rjCarregarPedIx();
+        if (typeof gpPedidoIxLimpar === 'function') gpPedidoIxLimpar();
+      }
+      if (typeof q18pCarregar === 'function' && typeof rpdQ18Pronta === 'function'
+          && !rpdQ18Pronta()) await q18pCarregar();
+    } catch (e) { console.warn('gpAbrirCard/procureon:', e); }
+    if (gpContar().por.procureon !== _pre) gpRender();
+    gpRenderDetalhe();
+  }
   // O Reaproveitamento lê o lote guardado, a distribuição dele, o
   // índice da medição (de onde sai o pedido salvo/memorizado) e o
   // histórico de status. Tudo uma vez por sessão.
@@ -26074,6 +26228,7 @@ function gpRenderDetalhe(){
   if (_gpCard === 'cockpit')    { box.innerHTML = gpHtmlCockpit();    return; }
   if (_gpCard === 'memorizados'){ box.innerHTML = gpHtmlMemorizados(); return; }
   if (_gpCard === 'reap')       { box.innerHTML = gpHtmlReap();        return; }
+  if (_gpCard === 'procureon')  { box.innerHTML = gpHtmlProcureon();   return; }
   if (_gpCard === 'sbpatec')    { box.innerHTML = gpHtmlSBPatec();     return; }
   if (_gpCard === 'statusb') {
     box.innerHTML = gpHtmlStatusB();
