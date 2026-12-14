@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '14/12 16:05';
+var GTO_BUILD = '14/12 16:40';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -26081,11 +26081,19 @@ function gpRender(){
           : '')
       + (x.chave === 'reap'
           ? (function(){
+              // 14/12 — "por que no card reaproveitamento aparece 103
+              // na Governança e no Controle de Pedidos 93?" Porque são
+              // perguntas diferentes: aqui é a LISTA de trabalho (todos
+              // os aptos) e lá é o que FALTA EMITIR. Agora o card diz
+              // os dois números, para ninguém mais ter que descobrir.
               var ll = rpgLinhas();
               var sem = ll.filter(function(y){ return !y.st; }).length;
+              var falta = 0;
+              try { falta = rpdAnalisar().emissao.falta; } catch (e) { falta = 0; }
               return '<div style="font-size:10px;color:var(--tx2);margin-top:4px">'
                 + (ll.length
-                    ? (sem ? cpNum(sem) + ' sem status' : 'todos com status')
+                    ? cpNum(falta) + ' falta(m) emitir · '
+                      + (sem ? cpNum(sem) + ' sem status' : 'todos com status')
                     : 'suba o lote em Controle de Pedidos') + '</div>';
             })()
           : '')
@@ -33939,6 +33947,9 @@ function rpeRender(recado){
             + ' memorizado(s)</span>'
             + (a.emissao.eliminados ? ' · <span style="color:var(--vm)">'
                 + cpNum(a.emissao.eliminados) + ' eliminado(s)</span>' : '')
+            // 14/12 — o total sempre à vista: é ele que o card da
+            // Governança mostra, e a diferença entre os dois confundiu
+            + '<div style="margin-top:2px">de ' + cpNum(a.cat.apto) + ' aptos</div>'
           : 'de ' + cpNum(a.cat.apto) + ' aptos — nenhum pedido ainda',
         'var(--vd)', 'apto')
     + card('NÃO APTOS', cpNum(a.cat.naoapto), 'INEX e FAST', 'var(--vm)', 'naoapto')
