@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '14/12 16:40';
+var GTO_BUILD = '14/12 17:25';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -25198,6 +25198,9 @@ function prcRender(recado){
     +     cpNum(c.apto + c.idsim + c.idnao) + ' em conta, em ' + cpNum(c.nPros) + ' PRO(s) e '
     +     cpNum(c.nRcs) + ' RC(s)</span>'
     +   '<span style="display:flex;gap:8px">'
+    +     '<button class="btn btn-p" onclick="prcScript()" title="os aptos sem pedido '
+    +       'vinculado e fora da Q18, nas 12 colunas do modelo">📜 Gerar script ('
+    +       cpNum(prcScriptLinhas().length) + ')</button>'
     +     '<button class="btn btn-s" onclick="prcExportar()">⬇ Baixar Excel</button>'
     +   '</span></div>'
     + '<div style="font-size:11px;color:var(--tx2);line-height:1.8;margin-bottom:.7rem">'
@@ -25378,6 +25381,65 @@ async function prcCopiar(){
     prcRender('<span style="color:var(--vd)">✓ copiado.</span>');
   } catch (e) {
     prcRender('<span style="color:var(--vm)">✗ o navegador bloqueou a cópia.</span>');
+  }
+}
+
+// ══ A PLANILHA DE SCRIPT (14/12) ═══════════════════════════════
+//
+// André: "das RCs que estão aptas a seguir e que ainda não foram
+// emitidas preciso criar um botão para extrair uma planilha de script.
+// A ordem da planilha precisa ser igual à do arquivo em anexo.
+// Lembrando: neste arquivo só vão entrar os fornecedores aptos, que
+// não estão na Q18 e que também não tenham nenhum pedido vinculado."
+//
+// É exatamente o que o card APTO chama de FALTA EMITIR: sem pedido na
+// medição (nem emitido, nem memorizado) e sem impedimento na Q18.
+// As 12 colunas são as do modelo dele, nessa ordem.
+var PRC_SCRIPT_COLS = [
+  ['ITEM DO RELATÓRIO',  'itemRel'],
+  ['REQUISIÇÃO',         'rc'],
+  ['SEQUÊNCIA DA RC',    'seq'],
+  ['PRAZO_ENTREGA',      'prazo'],
+  ['TEXTO_BREVE',        'texto'],
+  ['ID_SAP_FORNECEDOR',  'idSap'],
+  ['NOME_FORNECEDOR',    'forn'],
+  ['PRECO_UNITARIO',     'precoUni'],
+  ['Nº PRO',             'pro'],
+  ['NM',                 'nm'],
+  ['CNPJ',               'cnpj'],
+  ['CENTRO',             'centro']
+];
+
+function prcScriptLinhas(){
+  return prcLinhasDo('apto').filter(function(x){ return prcDesfecho(x) === 'falta'; });
+}
+
+function prcScript(){
+  try {
+    var l = prcScriptLinhas();
+    if (!l.length) {
+      alert('Nenhuma RC apta sem pedido e fora da Q18 — não há o que mandar para o '
+        + 'script.');
+      return null;
+    }
+    var aoa = [PRC_SCRIPT_COLS.map(function(c){ return c[0]; })];
+    l.forEach(function(x){
+      aoa.push(PRC_SCRIPT_COLS.map(function(c){
+        var v = x[c[1]] || '';
+        return (v === '—') ? '' : v;
+      }));
+    });
+    var ws = XLSX.utils.aoa_to_sheet(aoa);
+    ws['!cols'] = [{wch:16},{wch:13},{wch:16},{wch:14},{wch:44},{wch:18},{wch:34},
+                   {wch:14},{wch:12},{wch:12},{wch:18},{wch:10}];
+    var wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Planilha1');
+    var nome = 'Script_' + cpHojeISO().replace(/-/g, '') + '.xlsx';
+    XLSX.writeFile(wb, nome, { compression:true });
+    return { arquivo:nome, n:l.length };
+  } catch (e) {
+    alert('Não consegui gerar o script: ' + (e && e.message ? e.message : e));
+    return null;
   }
 }
 
@@ -25802,7 +25864,10 @@ function gpHtmlProcureon(){
     + '<span>🧾 Procureon — ' + cpNum(emConta) + ' item(ns) em conta'
     +   (c ? ' · ' + cpNum(c.nPros) + ' PRO(s) e ' + cpNum(c.nRcs) + ' RC(s)' : '') + '</span>'
     + '<span style="display:flex;gap:8px">'
-    +   (emConta ? '<button class="btn btn-s" onclick="prcExportar()">⬇ Baixar Excel</button>'
+    +   (emConta ? '<button class="btn btn-p" onclick="prcScript()" title="os aptos sem '
+          + 'pedido vinculado e fora da Q18, nas 12 colunas do modelo">📜 Gerar script ('
+          + cpNum(prcScriptLinhas().length) + ')</button>'
+          + '<button class="btn btn-s" onclick="prcExportar()">⬇ Baixar Excel</button>'
                  : '')
     +   '<button class="btn btn-s" onclick="gpAbrirCard(\'procureon\')">✕ Fechar</button>'
     + '</span></div>';
