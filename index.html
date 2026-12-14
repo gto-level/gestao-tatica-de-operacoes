@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '14/12 13:40';
+var GTO_BUILD = '14/12 15:10';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -24837,6 +24837,115 @@ function prcSituacao(l){
   return { k:'', fora:'material idêntico em branco' };
 }
 
+// ══ A CONCLUSÃO DOS DOIS CARDS DE VERIFICAR (14/12) ════════════
+//
+// André: "para os cards Verificar ID SIM e Verificar ID NÃO, entre as
+// colunas Observações e Aprovado em precisa ser criada uma coluna
+// Conclusão, com duas opções (apto ou não apto). Se for apto,
+// movimentar ele para o card de apto."
+//
+// A conclusão é do comprador e fica guardada por linha de proposta —
+// a chave é PRO + item do relatório + RC + seq + ID SAP do fornecedor,
+// que é o que identifica a proposta sem repetir. "Não apto" não some:
+// fica marcado no card onde está, para ele ver o que já respondeu.
+var PRC_DEC_DOC = 'procureon_dec';
+var _prcDec = { itens:{}, carregado:false, atualizadoEm:'', atualizadoPor:'' };
+
+function prcChave(l){
+  return [l.pro, l.itemRel, l.rc, l.seq, l.idSap]
+    .map(function(v){ return prcTxt(v); }).join('|');
+}
+function prcConcDe(l){
+  var d = (_prcDec.itens || {})[prcChave(l)];
+  return (d && d.conc) || '';
+}
+
+// a situação que VALE: a regra da planilha e, por cima dela, a
+// conclusão do comprador
+function prcSitFinal(l){
+  var base = prcSituacao(l);
+  if (!base.k) return base;
+  var c = prcConcDe(l);
+  if (c === 'apto' && (base.k === 'idsim' || base.k === 'idnao'))
+    return { k:'apto', fora:'', veioDe:base.k };
+  return { k:base.k, fora:'', veioDe:'' };
+}
+
+async function prcCarregarDec(forcar){
+  if (_prcDec.carregado && !forcar) return _prcDec;
+  try {
+    var db = getDB(); if (!db) { _prcDec.carregado = true; return _prcDec; }
+    var d = await db.collection('config').doc(PRC_DEC_DOC).get();
+    if (d && d.exists) {
+      var D = d.data() || {};
+      _prcDec = { itens:D.itens || {}, carregado:true,
+                  atualizadoEm:D.atualizadoEm || '', atualizadoPor:D.atualizadoPor || '' };
+    } else { _prcDec.carregado = true; }
+  } catch (e) { console.warn('prcCarregarDec:', e); _prcDec.carregado = true; }
+  return _prcDec;
+}
+
+async function prcGravarDec(){
+  try {
+    var db = getDB(); if (!db) return _cpGravou(false, 'sem conexão com o Firebase');
+    _prcDec.atualizadoEm = new Date().toISOString();
+    _prcDec.atualizadoPor = cpQuem();
+    await db.collection('config').doc(PRC_DEC_DOC).set({
+      itens:_prcDec.itens, atualizadoEm:_prcDec.atualizadoEm,
+      atualizadoPor:_prcDec.atualizadoPor });
+    return _cpGravou(true);
+  } catch (e) {
+    console.warn('prcGravarDec:', e);
+    return _cpGravou(false, String((e && (e.message || e.code)) || e));
+  }
+}
+
+async function prcSalvarConc(chave, valor){
+  if (!chave) return;
+  if (!_prcDec.carregado) await prcCarregarDec(true);
+  var o = _prcDec.itens[chave] || (_prcDec.itens[chave] = { conc:'' });
+  o.conc = String(valor || '').trim();
+  o.em = new Date().toISOString(); o.por = cpQuem();
+  if (!o.conc) delete _prcDec.itens[chave];
+  var ok = await prcGravarDec();
+  prcRender(ok ? '' : '<span style="color:var(--vm)">✗ mudei na tela, mas não gravei: '
+    + cpEsc((_cpUltimaGravacao || {}).motivo || '') + '</span>');
+}
+
+// ══ O CARD APTO CRUZA COM A MEDIÇÃO E COM A Q18 (14/12) ════════
+//
+// André: "o card de apto precisa cruzar os dados com a planilha de
+// medição para saber se tem ou não pedido (mesma regra do reap) e
+// também com a planilha da Q18 (mesma regra do reap). Para verificar a
+// Q18 usar a coluna G (ID SAP fornecedor) e buscar na Q18 (coluna A),
+// trazendo a coluna C (justificativa); se tiver impedido, marcar como
+// não emitir. Para a medição, usar a chave RC + item."
+//
+// As duas pontes são as mesmas do reaproveitamento — nada é
+// recalculado aqui, para as telas não divergirem.
+function prcPedidoDe(l){
+  try { return (typeof gpPedidoDe === 'function') ? (gpPedidoDe(l.rc, l.seq) || '') : ''; }
+  catch (e) { return ''; }
+}
+function prcPedStatusDe(l){
+  try { return (typeof gpPedidoStatusDe === 'function')
+    ? (gpPedidoStatusDe(l.rc, l.seq) || '') : ''; }
+  catch (e) { return ''; }
+}
+function prcQ18De(l){
+  try { return (typeof rpdQ18De === 'function') ? (rpdQ18De(l.idSap) || '') : ''; }
+  catch (e) { return ''; }
+}
+// o desfecho de um apto, em uma palavra
+//   emitido > memorizado > não emitir (Q18) > falta emitir
+function prcDesfecho(l){
+  var st = prcPedStatusDe(l);
+  if (st === 'emitido')    return 'emitido';
+  if (st === 'memorizado') return 'memorizado';
+  if (prcQ18De(l))         return 'naoemitir';
+  return 'falta';
+}
+
 var PRC_DOC = 'procureon_base';
 var PRC_BLOCOS = 'procureon_blocos';
 var PRC_BLOCO_BYTES = 400000;
@@ -24873,11 +24982,21 @@ function prcLerPlanilha(linhas, arquivo){
 }
 
 function prcContar(){
-  var r = { total:0, apto:0, idsim:0, idnao:0, fora:0, motivos:{}, pros:{}, rcs:{} };
+  var r = { total:0, apto:0, idsim:0, idnao:0, fora:0, motivos:{}, pros:{}, rcs:{},
+            // o desfecho dos aptos, pela medição e pela Q18
+            emi:{ emitido:0, memorizado:0, naoemitir:0, falta:0 },
+            migrados:0, concNao:0 };
   ((_prcBase && _prcBase.linhas) || []).forEach(function(l){
     r.total++;
-    if (l.sit) { r[l.sit]++; if (l.pro) r.pros[l.pro] = 1;
-                 if (l.rc) r.rcs[l.rc + '-' + l.seq] = 1; }
+    var sf = prcSitFinal(l);
+    if (sf.k) {
+      r[sf.k]++;
+      if (l.pro) r.pros[l.pro] = 1;
+      if (l.rc) r.rcs[l.rc + '-' + l.seq] = 1;
+      if (sf.veioDe) r.migrados++;
+      if (prcConcDe(l) === 'naoapto') r.concNao++;
+      if (sf.k === 'apto') r.emi[prcDesfecho(l)]++;
+    }
     else { r.fora++; r.motivos[l.fora || 'outro'] = (r.motivos[l.fora || 'outro'] || 0) + 1; }
   });
   r.nPros = Object.keys(r.pros).length;
@@ -24886,7 +25005,8 @@ function prcContar(){
 }
 
 function prcLinhasDo(k){
-  return ((_prcBase && _prcBase.linhas) || []).filter(function(l){ return l.sit === k; })
+  return ((_prcBase && _prcBase.linhas) || [])
+    .filter(function(l){ return prcSitFinal(l).k === k; })
     .sort(function(a, b){
       return String(a.rc).localeCompare(String(b.rc))
           || String(a.seq).localeCompare(String(b.seq)); });
@@ -25006,7 +25126,17 @@ async function prcUpload(file){
 }
 
 async function prcAbrir(){
-  try { if (!_prcBase) await prcCarregarBase(); } catch (e) { console.warn('prcAbrir:', e); }
+  try {
+    if (!_prcBase) await prcCarregarBase();
+    await prcCarregarDec();
+    // a medição (coluna Pedido) e a Q18 — as mesmas pontes do reap
+    if (typeof rjCarregarPedIx === 'function' && !(_rjPedIx && _rjPedIx.itens)) {
+      await rjCarregarPedIx();
+      if (typeof gpPedidoIxLimpar === 'function') gpPedidoIxLimpar();
+    }
+    if (typeof q18pCarregar === 'function' && typeof rpdQ18Pronta === 'function'
+        && !rpdQ18Pronta()) await q18pCarregar();
+  } catch (e) { console.warn('prcAbrir:', e); }
   prcRender();
 }
 
@@ -25034,13 +25164,29 @@ function prcRender(recado){
   var card = function(x){
     var n = c[x.k] || 0;
     var sel = _prcFiltro === x.k;
+    // ── no APTO o número grande é o que FALTA EMITIR (14/12) ────
+    // André: "no card apto mostrar o número grande quantos ainda
+    // falta emitir e o texto de baixo quantos foram emitidos e
+    // quantos não deram pra seguir."
+    var val = n, sub = x.sub;
+    if (x.k === 'apto') {
+      val = c.emi.falta;
+      sub = n
+        ? '<strong style="color:var(--vd)">' + cpNum(c.emi.emitido) + '</strong> emitido(s)'
+          + (c.emi.memorizado ? ' · <strong style="color:' + CP_COR_MEM + '">'
+              + cpNum(c.emi.memorizado) + '</strong> memorizado(s)' : '')
+          + ' · <strong style="color:var(--vm)">' + cpNum(c.emi.naoemitir) + '</strong>'
+          + ' não seguem (Q18)'
+          + '<div style="margin-top:2px">de ' + cpNum(n) + ' aptos</div>'
+        : x.sub;
+    }
     return '<div class="kc" onclick="prcFiltrar(\'' + x.k + '\')"'
       + ' title="clique para ver as linhas deste card"'
       + ' style="cursor:pointer;border-top-color:' + x.cor + ';'
       + (sel ? 'outline:2px solid ' + x.cor + ';outline-offset:2px' : '') + '">'
       + '<div class="kc-l">' + cpEsc(x.nome) + (sel ? ' ▾' : '') + '</div>'
-      + '<div class="kc-v" style="color:' + x.cor + '">' + cpNum(n) + '</div>'
-      + '<div class="kc-s">' + cpEsc(x.sub) + '</div></div>';
+      + '<div class="kc-v" style="color:' + x.cor + '">' + cpNum(val) + '</div>'
+      + '<div class="kc-s">' + sub + '</div></div>';
   };
   var motivos = Object.keys(c.motivos).sort(function(a, b){
     return c.motivos[b] - c.motivos[a]; });
@@ -25055,7 +25201,22 @@ function prcRender(recado){
     + '<div style="font-size:11px;color:var(--tx2);line-height:1.8;margin-bottom:.7rem">'
     +   'Os três cards valem só para <strong>cotação não deserta</strong> (coluna O) e '
     +   '<strong>com data em APROVADO_EM</strong> (coluna AF). O que separa é a coluna '
-    +   '<strong>N (material idêntico)</strong> e a coluna <strong>U (observações)</strong>.'
+    +   '<strong>N (material idêntico)</strong> e a coluna <strong>U (observações)</strong>. '
+    +   'Nos dois cards de verificar, a <strong>Conclusão</strong> marcada como <em>apto</em> '
+    +   'move a linha para o card APTO'
+    +   (c.migrados ? ' — <strong>' + cpNum(c.migrados) + '</strong> já vieram de lá'
+                    : '') + '.'
+    +   '<br>No <strong>APTO</strong>, o <strong>pedido</strong> vem da medição do Controle '
+    +   'de Pedidos pela chave RC+item, e o <strong>Q18</strong> vem do ID SAP do fornecedor '
+    +   '(coluna G) contra a base do Montar base — fornecedor impedido entra como '
+    +   '<strong>não emitir</strong>.'
+    +   ((typeof _rjPedIx !== 'undefined' && _rjPedIx && _rjPedIx.atualizadoEm)
+        ? ' Última medição lida: <strong>'
+          + cpEsc(cpDataBR(String(_rjPedIx.atualizadoEm).slice(0, 10))) + '</strong>.'
+        : ' <span style="color:var(--am)">Nenhuma medição lida ainda nesta sessão.</span>')
+    +   ((typeof rpdQ18Pronta === 'function' && rpdQ18Pronta())
+        ? '' : ' <span style="color:var(--am)">A base Q18 não está carregada — a coluna '
+             + 'Q18 sai em branco.</span>')
     + '</div>'
     + '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:.75rem">'
     +   PRC_CARDS.map(card).join('')
@@ -25085,6 +25246,9 @@ function prcRender(recado){
   prcRenderLista();
 }
 
+// A ordem é a da tela dele: a Conclusão entra ENTRE Observações e
+// Aprovado em, como ele pediu. No card APTO, no lugar dela entram o
+// pedido e a Q18 — que é o que aquele card precisa responder.
 var PRC_COLS = [
   { t:'Nº PRO',      k:'pro',      w:'90px' },
   { t:'Item rel.',   k:'itemRel',  w:'60px' },
@@ -25096,10 +25260,52 @@ var PRC_COLS = [
   { t:'Pos.',        k:'posicao',  w:'45px' },
   { t:'Idêntico',    k:'identico', w:'65px' },
   { t:'Observações', k:'obs',      w:'260px' },
+  { t:'Conclusão',   k:'_conc',    w:'130px', so:'verificar' },
+  { t:'Pedido',      k:'_pedido',  w:'110px', so:'apto' },
+  { t:'Q18',         k:'_q18',     w:'110px', so:'apto' },
   { t:'Aprovado em', k:'aprovEm',  w:'95px' },
   { t:'Aprovado por',k:'aprovPor', w:'130px' },
   { t:'Preço total', k:'precoTot', w:'95px' }
 ];
+function prcColsDo(k){
+  return PRC_COLS.filter(function(c){
+    if (!c.so) return true;
+    return c.so === 'apto' ? (k === 'apto') : (k === 'idsim' || k === 'idnao');
+  });
+}
+// o que a célula especial mostra
+function prcCelula(c, x){
+  if (c.k === '_conc') {
+    var ch = cpEsc(prcChave(x)).replace(/'/g, "\\'");
+    var v = prcConcDe(x);
+    var cor = v === 'apto' ? 'var(--vd)' : (v === 'naoapto' ? 'var(--vm)' : 'var(--tx2)');
+    return '<td><select onchange="prcSalvarConc(\'' + ch + '\',this.value)"'
+      + ' style="font-size:11.5px;padding:3px 6px;font-weight:600;border:1.5px solid '
+      + (v ? cor : 'var(--brd)') + ';border-radius:6px;color:' + cor + '">'
+      + '<option value="">— escolha —</option>'
+      + '<option value="apto"' + (v === 'apto' ? ' selected' : '') + '>apto</option>'
+      + '<option value="naoapto"' + (v === 'naoapto' ? ' selected' : '')
+      + '>não apto</option></select></td>';
+  }
+  if (c.k === '_pedido') {
+    var ped = prcPedidoDe(x), st = ped ? prcPedStatusDe(x) : '';
+    if (!ped) return '<td style="color:var(--tx2)">—</td>';
+    var cp = st === 'emitido' ? 'var(--vd)'
+      : (st === 'memorizado' ? CP_COR_MEM : (st === 'eliminado' ? 'var(--vm)' : 'var(--tx2)'));
+    return '<td style="font-size:11px;white-space:nowrap">'
+      + '<span style="font-weight:600;color:' + cp + '">' + cpEsc(ped) + '</span>'
+      + (st ? '<div style="font-size:10px;color:' + cp + '">' + cpEsc(st) + '</div>' : '')
+      + '</td>';
+  }
+  if (c.k === '_q18') {
+    var q = prcQ18De(x);
+    if (!q) return '<td style="color:var(--tx2)">—</td>';
+    return '<td style="font-size:11px;white-space:nowrap">'
+      + '<span style="font-weight:700;color:var(--vm)">' + cpEsc(q) + '</span>'
+      + '<div style="font-size:10px;color:var(--vm)">não emitir</div></td>';
+  }
+  return null;
+}
 
 function prcRenderLista(){
   var box = document.getElementById('prc-lista');
@@ -25120,14 +25326,17 @@ function prcRenderLista(){
       + 'card.</div></div>';
     return;
   }
+  var cols = prcColsDo(_prcFiltro);
   h += '<div style="overflow:auto;max-height:540px"><table class="tb"><thead><tr>'
-    + PRC_COLS.map(function(c){
+    + cols.map(function(c){
         var e = (c.k === 'obs' || c.k === 'texto')
           ? 'width:' + c.w : 'min-width:' + c.w;
         return '<th style="' + e + '">' + cpEsc(c.t) + '</th>'; }).join('')
     + '</tr></thead><tbody>';
   l.slice(0, PRC_LISTA_MAX).forEach(function(x){
-    h += '<tr>' + PRC_COLS.map(function(c){
+    h += '<tr>' + cols.map(function(c){
+      var esp = prcCelula(c, x);
+      if (esp !== null) return esp;
       var v = x[c.k] || '';
       if (c.k === 'pro' || c.k === 'rc')
         return '<td style="font-weight:600;color:var(--az)">' + cpEsc(v) + '</td>';
@@ -25146,12 +25355,18 @@ function prcRenderLista(){
   box.innerHTML = h + '</div>';
 }
 
+function prcValorTxt(c, x){
+  if (c.k === '_conc')   return prcConcDe(x) === 'naoapto' ? 'não apto' : prcConcDe(x);
+  if (c.k === '_pedido') return prcPedidoDe(x)
+    ? (prcPedidoDe(x) + (prcPedStatusDe(x) ? ' (' + prcPedStatusDe(x) + ')' : '')) : '';
+  if (c.k === '_q18')    return prcQ18De(x) ? (prcQ18De(x) + ' — não emitir') : '';
+  return String(x[c.k] || '').replace(/\s+/g, ' ');
+}
 function prcTxtLista(k){
-  var l = prcLinhasDo(k);
-  return PRC_COLS.map(function(c){ return c.t; }).join('\t') + '\n'
+  var l = prcLinhasDo(k), cols = prcColsDo(k);
+  return cols.map(function(c){ return c.t; }).join('\t') + '\n'
     + l.map(function(x){
-        return PRC_COLS.map(function(c){
-          return String(x[c.k] || '').replace(/\s+/g, ' '); }).join('\t');
+        return cols.map(function(c){ return prcValorTxt(c, x); }).join('\t');
       }).join('\n');
 }
 async function prcCopiar(){
@@ -25170,10 +25385,19 @@ function prcExportar(){
     var cab = PRC_CAMPOS.map(function(c){ return c[2][0]; });
     PRC_CARDS.forEach(function(x){
       var l = prcLinhasDo(x.k);
-      var aoa = [cab];
-      l.forEach(function(o){ aoa.push(PRC_CAMPOS.map(function(c){ return o[c[0]] || ''; })); });
+      // as colunas do relatório e, no fim, as que nasceram no dash
+      var extra = (x.k === 'apto') ? ['PEDIDO','STATUS DO PEDIDO','Q18','CONCLUSÃO']
+                                   : ['CONCLUSÃO'];
+      var aoa = [cab.concat(extra)];
+      l.forEach(function(o){
+        var base = PRC_CAMPOS.map(function(c){ return o[c[0]] || ''; });
+        var conc = prcConcDe(o) === 'naoapto' ? 'não apto' : prcConcDe(o);
+        aoa.push(x.k === 'apto'
+          ? base.concat([prcPedidoDe(o), prcPedStatusDe(o), prcQ18De(o), conc])
+          : base.concat([conc]));
+      });
       var ws = XLSX.utils.aoa_to_sheet(aoa);
-      ws['!cols'] = PRC_CAMPOS.map(function(){ return { wch:16 }; });
+      ws['!cols'] = aoa[0].map(function(){ return { wch:16 }; });
       XLSX.utils.book_append_sheet(wb, ws, x.nome.replace(/[\\\/\?\*\[\]:]/g, ' ').slice(0, 30));
     });
     var c = prcContar();
@@ -25182,7 +25406,12 @@ function prcExportar(){
       ['Linhas lidas', c.total], [],
       ['Regra comum: coluna O (deserta) = NÃO e coluna AF (aprovado em) com data'], [],
       ['Card', 'Linhas', 'Regra'],
-      ['APTO', c.apto, 'material idêntico SIM e observações vazia'],
+      ['APTO', c.apto, 'material idêntico SIM e observações vazia, mais o que foi '
+        + 'concluído como apto nos dois cards de verificar'],
+      ['— falta emitir', c.emi.falta, 'sem pedido na medição e sem impedimento na Q18'],
+      ['— emitidos', c.emi.emitido, 'a medição do Controle de Pedidos já mostra o pedido'],
+      ['— memorizados', c.emi.memorizado, 'pedido memorizado (status 2)'],
+      ['— não seguem (Q18)', c.emi.naoemitir, 'fornecedor impedido na Q18, pelo ID SAP'],
       ['VERIFICAR ID · SIM', c.idsim, 'material idêntico SIM e observações preenchida'],
       ['VERIFICAR ID · NÃO', c.idnao, 'material idêntico NÃO, com ou sem observação'], [],
       ['Fora dos cards', c.fora, '']];
