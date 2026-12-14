@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '11/12 11:05';
+var GTO_BUILD = '14/12 13:40';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -3215,6 +3215,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--azm);box
           <button class="stab" id="cp-sub-btn-reapd" onclick="cpSubTab('reapd',this)">♻️ Reaproveitamento · Dangelo</button>
           <button class="stab" id="cp-sub-btn-reape" onclick="cpSubTab('reape',this)">📦 Reaproveitamento · Emissão de pedidos</button>
           <button class="stab" id="cp-sub-btn-reaph" onclick="cpSubTab('reaph',this)">🗂️ Reaproveitamento · Histórico</button>
+          <button class="stab" id="cp-sub-btn-prc" onclick="cpSubTab('prc',this)">🧾 Procureon</button>
           <!-- 14/11: as duas saíram da barra. O que elas respondem — do que
                foi distribuído, quanto já andou — está na Governança ›
                Monitoramento, com período livre em vez de um dia só. Os
@@ -3835,6 +3836,36 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--azm);box
           <div id="rph-emitidos"></div>
           <div id="rph-sem"></div>
         </div><!-- /cp-sub-reaph -->
+
+        <div id="cp-sub-prc" style="display:none">
+          <div class="cd" style="border-top:3px solid var(--azm)">
+            <div class="cd-t" style="justify-content:space-between">
+              <span>🧾 Procureon — relatório de emissão de pedidos</span>
+              <span style="display:flex;gap:8px;align-items:center">
+                <button class="btn btn-s" onclick="prcAbrir()">↻ Atualizar</button>
+              </span>
+            </div>
+            <div style="font-size:11px;color:var(--tx2);line-height:1.8;margin-bottom:.8rem">
+              Suba o <strong>Relatório de emissão de pedidos</strong> do Procureon — uma linha
+              por proposta de fornecedor. As colunas são achadas pelo <strong>nome do
+              cabeçalho</strong> e, se faltar o nome, pela posição que você ditou
+              (A = Nº PRO … AJ = MOTIVO_REPROVACAO).
+            </div>
+            <div style="border:2px dashed var(--brd);border-radius:10px;padding:1rem;cursor:pointer;background:var(--cin);max-width:460px"
+              onclick="document.getElementById('prc-file').click()"
+              ondragover="event.preventDefault()" ondrop="prcDrop(event)">
+              <div style="font-size:12px;font-weight:700;color:var(--tx)">📥 Relatório do Procureon</div>
+              <div style="font-size:10.5px;color:var(--tx2);margin-top:3px">
+                Relatorio_emissao_pedidos_AAAA-MM-DD_a_AAAA-MM-DD — .xlsx ou .csv
+              </div>
+              <div id="prc-st" style="font-size:11px;margin-top:6px"></div>
+              <input type="file" id="prc-file" accept=".csv,.xlsx,.xls,.xlsb"
+                style="display:none" onchange="prcUpload(this.files[0]); this.value='';">
+            </div>
+          </div>
+          <div id="prc-cards"></div>
+          <div id="prc-lista"></div>
+        </div><!-- /cp-sub-prc -->
 
 
       </div>
@@ -6924,6 +6955,8 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--azm);box
         </div>
         <!-- KPIs -->
         <div class="kgrid" id="aac-kpis" style="margin-bottom:1rem"></div>
+        <!-- 11/12 — o 1º colocado apto com desvio de fabricante -->
+        <div id="aac-dvf" style="margin-bottom:1rem"></div>
         <!-- Tabela -->
         <div class="cd">
           <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:.5rem">
@@ -20174,7 +20207,7 @@ function mbRender(){
 
 function cpSubTab(qual, btn){
   ['base','pedidos','mapa','acomp','ctrlpatec','ctrlneg','statusb','rejeite','monitor',
-   'reapd','reape','reaph'].forEach(function(k){
+   'reapd','reape','reaph','prc'].forEach(function(k){
     var el = document.getElementById('cp-sub-' + k);
     if (el) el.style.display = (qual === k) ? 'block' : 'none';
     var b = document.getElementById('cp-sub-btn-' + k);
@@ -20200,6 +20233,7 @@ function cpSubTab(qual, btn){
   if (qual === 'reapd')     rpdAbrir();
   if (qual === 'reape')     rpeAbrir();
   if (qual === 'reaph')     rphAbrir();
+  if (qual === 'prc')       prcAbrir();
 }
 
 function apDataSel(){
@@ -24703,6 +24737,461 @@ function rpgExcel(){
     XLSX.writeFile(wb, nome, { compression:true });
     return { arquivo:nome, n:l.length };
   } catch (e) { alert('Não consegui baixar: ' + (e && e.message ? e.message : e)); return null; }
+}
+
+// ══ PROCUREON — RELATÓRIO DE EMISSÃO DE PEDIDOS (14/12) ════════
+//
+// André: "vamos criar uma aba no Controle de Pedidos, depois da
+// Reaproveitamento · Histórico, chamada Procureon. Nesta aba vamos
+// precisar de um campo de upload que vai ler a planilha."
+//
+// Uma linha por PROPOSTA de fornecedor. As 36 colunas são achadas pelo
+// NOME do cabeçalho; só se o nome não estiver lá é que vale a posição
+// que ele ditou (A = Nº PRO … AJ = MOTIVO_REPROVACAO). Quando a leitura
+// cai na posição, a tela diz quais colunas foram lidas assim — ler
+// coluna por posição calado já deu divergência antes neste projeto.
+var PRC_CAMPOS = [
+  ['pro',       'A',  ['Nº PRO','N PRO','NUMERO PRO','PRO']],
+  ['itemRel',   'B',  ['ITEM DO RELATÓRIO','ITEM DO RELATORIO']],
+  ['rc',        'C',  ['REQUISIÇÃO','REQUISICAO','RC']],
+  ['seq',       'D',  ['SEQUÊNCIA DA RC','SEQUENCIA DA RC','SEQ']],
+  ['nm',        'E',  ['NM','NM_MATERIAL']],
+  ['texto',     'F',  ['TEXTO_BREVE','TEXTO BREVE']],
+  ['idSap',     'G',  ['ID_SAP_FORNECEDOR','ID SAP FORNECEDOR']],
+  ['forn',      'H',  ['NOME_FORNECEDOR','NOME FORNECEDOR','FORNECEDOR']],
+  ['cnpj',      'I',  ['CNPJ']],
+  ['prazo',     'J',  ['PRAZO_ENTREGA','PRAZO ENTREGA']],
+  ['posicao',   'K',  ['POSICAO_FORNECEDOR','POSIÇÃO_FORNECEDOR','POSICAO FORNECEDOR']],
+  ['centro',    'L',  ['CENTRO']],
+  ['propostas', 'M',  ['NUMERO_PROPOSTAS_VALIDAS','NÚMERO_PROPOSTAS_VALIDAS']],
+  ['identico',  'N',  ['MATERIAL_IDENTICO','MATERIAL IDENTICO','MATERIAL IDÊNTICO']],
+  ['deserta',   'O',  ['DESERTA (SIM OU NÃO)','DESERTA','DESERTA (SIM OU NAO)']],
+  ['difer',     'P',  ['DIFERENÇA (ESTIMADO X OFERTADO)','DIFERENCA (ESTIMADO X OFERTADO)','DIFERENÇA']],
+  ['criacao',   'Q',  ['DATA_DE_CRIACAO','DATA DE CRIACAO','DATA_DE_CRIAÇÃO']],
+  ['encerra',   'R',  ['DATA_DE_ENCERRAMENTO DA PRO','DATA_DE_ENCERRAMENTO','DATA DE ENCERRAMENTO DA PRO']],
+  ['prazoData', 'S',  ['PRAZO_ENTREGA_DATA','PRAZO ENTREGA DATA']],
+  ['precoUni',  'T',  ['PRECO_UNITARIO','PREÇO_UNITARIO','PRECO UNITARIO']],
+  ['obs',       'U',  ['OBSERVACOES','OBSERVAÇÕES','OBSERVACAO','OBSERVAÇÃO']],
+  ['ipi',       'V',  ['IPI']],
+  ['icms',      'W',  ['ICMS']],
+  ['cofins',    'X',  ['COFINS']],
+  ['pis',       'Y',  ['PIS_PASEP','PIS PASEP']],
+  ['iva',       'Z',  ['IVA']],
+  ['st',        'AA', ['SUBSTITUICAO_TRIBUTARIA','SUBSTITUIÇÃO_TRIBUTARIA']],
+  ['precoTot',  'AB', ['PRECO_TOTAL_COM_IMPOSTOS','PREÇO_TOTAL_COM_IMPOSTOS']],
+  ['descr',     'AC', ['DESCRICAO_ITEM_FORNECEDOR','DESCRIÇÃO_ITEM_FORNECEDOR']],
+  ['ncm',       'AD', ['NCM']],
+  ['fatMin',    'AE', ['FATURAMENTO_MINIMO','FATURAMENTO MINIMO','FATURAMENTO_MÍNIMO']],
+  ['aprovEm',   'AF', ['APROVADO_EM','APROVADO EM']],
+  ['aprovPor',  'AG', ['APROVADO_POR','APROVADO POR']],
+  ['reprovEm',  'AH', ['REPROVADO_EM','REPROVADO EM']],
+  ['reprovPor', 'AI', ['REPROVADO_POR','REPROVADO POR']],
+  ['motivo',    'AJ', ['MOTIVO_REPROVACAO','MOTIVO_REPROVAÇÃO','MOTIVO REPROVACAO']]
+];
+
+// "AB" → 27 (1-based) → índice 26
+function prcLetraIdx(L){
+  var n = 0, t = String(L || '').toUpperCase();
+  for (var i = 0; i < t.length; i++) n = n * 26 + (t.charCodeAt(i) - 64);
+  return n - 1;
+}
+function prcTxt(v){ return String(v == null ? '' : v).trim(); }
+function prcSoLetras(v){
+  return prcTxt(v).toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^A-Z0-9]/g, '');
+}
+// "não", "nao", "NÃO " → NAO
+function prcSimNao(v){
+  var t = prcSoLetras(v);
+  if (t === 'SIM' || t === 'S') return 'SIM';
+  if (t === 'NAO' || t === 'N') return 'NAO';
+  return t ? 'OUTRO' : '';
+}
+// tem data? qualquer coisa que não seja vazio/placeholder conta
+var PRC_VAZIO = ['', '-', '--', 'ND', 'NA', 'N/A', '#N/A', 'NULL', 'NONE', '0'];
+function prcTemData(v){
+  var t = prcTxt(v).toUpperCase();
+  return PRC_VAZIO.indexOf(t) === -1;
+}
+// comentário: qualquer texto que não seja vazio
+function prcTemObs(v){ return prcTxt(v) !== ''; }
+
+// ── as três situações que ele ditou ────────────────────────────
+// Em todas: coluna O (deserta) = NÃO e coluna AF (aprovado em) com
+// data. O que separa é a coluna N (material idêntico) e a coluna U
+// (observações).
+var PRC_CARDS = [
+  { k:'apto',   nome:'APTO',                    cor:'var(--vd)',
+    sub:'idêntico SIM, sem comentário' },
+  { k:'idsim',  nome:'VERIFICAR ID · SIM',      cor:'var(--am)',
+    sub:'idêntico SIM, com comentário' },
+  { k:'idnao',  nome:'VERIFICAR ID · NÃO',      cor:'var(--vm)',
+    sub:'idêntico NÃO, com ou sem comentário' }
+];
+function prcSituacao(l){
+  if (prcSimNao(l.deserta) !== 'NAO') return { k:'', fora:'cotação deserta' };
+  if (!prcTemData(l.aprovEm))         return { k:'', fora:'sem data em APROVADO_EM' };
+  var id = prcSimNao(l.identico);
+  if (id === 'SIM') return { k: prcTemObs(l.obs) ? 'idsim' : 'apto', fora:'' };
+  if (id === 'NAO') return { k:'idnao', fora:'' };
+  return { k:'', fora:'material idêntico em branco' };
+}
+
+var PRC_DOC = 'procureon_base';
+var PRC_BLOCOS = 'procureon_blocos';
+var PRC_BLOCO_BYTES = 400000;
+var _prcBase = null;    // { linhas, arquivo, lidoEm, cab, porLetra:[] }
+var _prcFiltro = '';
+
+function prcLerPlanilha(linhas, arquivo){
+  var h = _rpdCabLinha(linhas);
+  var cab = (linhas[h] || []).map(function(x){ return prcTxt(x); });
+  var norm = cab.map(function(x){ return prcSoLetras(x); });
+  var col = {}, porLetra = [];
+  PRC_CAMPOS.forEach(function(c){
+    var j = -1;
+    for (var i = 0; i < c[2].length && j === -1; i++) {
+      j = norm.indexOf(prcSoLetras(c[2][i]));
+    }
+    if (j === -1) { j = prcLetraIdx(c[1]); porLetra.push(c[2][0] + ' (coluna ' + c[1] + ')'); }
+    col[c[0]] = j;
+  });
+  var out = { linhas:[], arquivo:arquivo || '', cab:cab, lidas:0, vazias:0,
+              porLetra:porLetra, lidoEm:new Date().toISOString() };
+  for (var i = h + 1; i < linhas.length; i++) {
+    var l = linhas[i] || [];
+    if (!l.filter(function(x){ return prcTxt(x); }).length) { out.vazias++; continue; }
+    var o = {};
+    PRC_CAMPOS.forEach(function(c){
+      o[c[0]] = col[c[0]] === -1 ? '' : prcTxt(l[col[c[0]]]); });
+    o.sit = prcSituacao(o).k;
+    o.fora = prcSituacao(o).fora;
+    out.linhas.push(o);
+    out.lidas++;
+  }
+  return out;
+}
+
+function prcContar(){
+  var r = { total:0, apto:0, idsim:0, idnao:0, fora:0, motivos:{}, pros:{}, rcs:{} };
+  ((_prcBase && _prcBase.linhas) || []).forEach(function(l){
+    r.total++;
+    if (l.sit) { r[l.sit]++; if (l.pro) r.pros[l.pro] = 1;
+                 if (l.rc) r.rcs[l.rc + '-' + l.seq] = 1; }
+    else { r.fora++; r.motivos[l.fora || 'outro'] = (r.motivos[l.fora || 'outro'] || 0) + 1; }
+  });
+  r.nPros = Object.keys(r.pros).length;
+  r.nRcs = Object.keys(r.rcs).length;
+  return r;
+}
+
+function prcLinhasDo(k){
+  return ((_prcBase && _prcBase.linhas) || []).filter(function(l){ return l.sit === k; })
+    .sort(function(a, b){
+      return String(a.rc).localeCompare(String(b.rc))
+          || String(a.seq).localeCompare(String(b.seq)); });
+}
+
+// ── guardar na nuvem, no mesmo formato das outras bases grandes ──
+function prcBlocosJson(linhas){
+  var out = [], atual = [], tam = 2;
+  (linhas || []).forEach(function(l){
+    var t = JSON.stringify(l);
+    if (tam + t.length > PRC_BLOCO_BYTES && atual.length) {
+      out.push('[' + atual.join(',') + ']'); atual = []; tam = 2;
+    }
+    atual.push(t); tam += t.length + 1;
+  });
+  if (atual.length) out.push('[' + atual.join(',') + ']');
+  return out;
+}
+
+async function prcGuardar(){
+  var r = { ok:false, erro:'', blocos:0, linhas:0 };
+  try {
+    var db = getDB(); if (!db) { r.erro = 'sem conexão com o Firebase'; return r; }
+    if (!_prcBase) { r.erro = 'nada carregado'; return r; }
+    var blocos = prcBlocosJson(_prcBase.linhas);
+    for (var i = 0; i < blocos.length; i++) {
+      await db.collection('config').doc(PRC_BLOCOS + '_' + i).set({ t:blocos[i] });
+    }
+    // o índice vai por ÚLTIMO: se algo falhar no meio, ninguém lê uma
+    // base pela metade
+    await db.collection('config').doc(PRC_DOC).set({
+      v:1, blocos:blocos.length, linhas:_prcBase.linhas.length,
+      arquivo:_prcBase.arquivo || '', porLetra:_prcBase.porLetra || [],
+      lidoEm:_prcBase.lidoEm || '', atualizadoEm:new Date().toISOString(),
+      atualizadoPor:cpQuem()
+    });
+    r.ok = true; r.blocos = blocos.length; r.linhas = _prcBase.linhas.length;
+  } catch (e) {
+    console.warn('prcGuardar:', e);
+    r.erro = String((e && (e.message || e.code)) || e);
+  }
+  return r;
+}
+
+async function prcCarregarBase(){
+  var r = { ok:false, erro:'', linhas:0 };
+  try {
+    var db = getDB(); if (!db) { r.erro = 'sem conexão com o Firebase'; return r; }
+    var d = await db.collection('config').doc(PRC_DOC).get();
+    if (!d || !d.exists) { r.erro = 'nada guardado ainda'; return r; }
+    var D = d.data() || {};
+    var n = Math.max(0, Math.round(+D.blocos || 0));
+    var partes = await Promise.all((function(){
+      var out = [];
+      for (var j = 0; j < n; j++) out.push(db.collection('config')
+        .doc(PRC_BLOCOS + '_' + j).get());
+      return out;
+    })());
+    var linhas = [];
+    partes.forEach(function(p){
+      if (!p || !p.exists) return;
+      try { linhas = linhas.concat(JSON.parse((p.data() || {}).t || '[]')); }
+      catch (e) { console.warn('prcCarregarBase/bloco:', e); }
+    });
+    _prcBase = { linhas:linhas, arquivo:D.arquivo || '', cab:[],
+                 porLetra:D.porLetra || [], lidoEm:D.lidoEm || '',
+                 atualizadoEm:D.atualizadoEm || '', atualizadoPor:D.atualizadoPor || '' };
+    r.ok = true; r.linhas = linhas.length;
+  } catch (e) {
+    console.warn('prcCarregarBase:', e);
+    r.erro = String((e && (e.message || e.code)) || e);
+  }
+  return r;
+}
+
+function prcDrop(e){
+  e.preventDefault();
+  var f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+  if (f) prcUpload(f);
+}
+
+async function prcUpload(file){
+  if (!file) return;
+  var st = document.getElementById('prc-st');
+  if (st) st.innerHTML = '⏳ lendo...';
+  try {
+    var buf = await file.arrayBuffer();
+    var wb = _lerWorkbookBR(buf, file.name);
+    var linhas = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],
+      { header:1, defval:'', raw:false });
+    var r = prcLerPlanilha(linhas, file.name);
+    if (!r.lidas) {
+      if (st) st.innerHTML = '<span style="color:var(--vm)">✗ Nenhuma linha lida. O arquivo '
+        + 'tem: ' + cpEsc(r.cab.filter(function(x){ return x; }).slice(0, 10).join(' · '))
+        + '</span>';
+      return;
+    }
+    _prcBase = r;
+    _prcFiltro = '';
+    var c = prcContar();
+    if (st) st.innerHTML = '<span style="color:var(--vd)">✓ ' + cpEsc(file.name) + ' — '
+      + cpNum(r.lidas) + ' linha(s)</span>'
+      + (r.porLetra.length ? ' · <span style="color:var(--am)">' + cpNum(r.porLetra.length)
+          + ' coluna(s) lida(s) pela posição: ' + cpEsc(r.porLetra.slice(0, 4).join(' · '))
+          + (r.porLetra.length > 4 ? ' e mais ' + (r.porLetra.length - 4) : '') + '</span>' : '');
+    prcRender();
+    var g = await prcGuardar();
+    prcRender(g.ok
+      ? '<span style="color:var(--vd)">☁ guardado no Firebase (' + cpNum(g.linhas)
+        + ' linhas em ' + cpNum(g.blocos) + ' bloco(s)) — abre igual em qualquer máquina.</span>'
+      : '<span style="color:var(--vm)">✗ não consegui guardar no Firebase ('
+        + cpEsc(g.erro) + '): nesta sessão funciona, em outra máquina não.</span>');
+  } catch (e) {
+    if (st) st.innerHTML = '<span style="color:var(--vm)">✗ Erro ao ler: '
+      + cpEsc(e && e.message ? e.message : String(e)) + '</span>';
+  }
+}
+
+async function prcAbrir(){
+  try { if (!_prcBase) await prcCarregarBase(); } catch (e) { console.warn('prcAbrir:', e); }
+  prcRender();
+}
+
+function prcFiltrar(k){
+  _prcFiltro = (_prcFiltro === k) ? '' : (k || '');
+  prcRender();
+  var el = document.getElementById('prc-lista');
+  if (el && _prcFiltro) { try { el.scrollIntoView({ behavior:'smooth', block:'nearest' }); }
+                          catch (e) {} }
+}
+
+// ── a tela ──────────────────────────────────────────────────────
+var PRC_LISTA_MAX = 500;
+
+function prcRender(recado){
+  var box = document.getElementById('prc-cards');
+  if (!box) return;
+  if (!_prcBase || !_prcBase.linhas.length) {
+    box.innerHTML = '<div class="al al-a" style="font-size:12px">⚠ Nenhum relatório '
+      + 'carregado. Suba a planilha do Procureon acima.</div>';
+    var l0 = document.getElementById('prc-lista'); if (l0) l0.innerHTML = '';
+    return;
+  }
+  var c = prcContar();
+  var card = function(x){
+    var n = c[x.k] || 0;
+    var sel = _prcFiltro === x.k;
+    return '<div class="kc" onclick="prcFiltrar(\'' + x.k + '\')"'
+      + ' title="clique para ver as linhas deste card"'
+      + ' style="cursor:pointer;border-top-color:' + x.cor + ';'
+      + (sel ? 'outline:2px solid ' + x.cor + ';outline-offset:2px' : '') + '">'
+      + '<div class="kc-l">' + cpEsc(x.nome) + (sel ? ' ▾' : '') + '</div>'
+      + '<div class="kc-v" style="color:' + x.cor + '">' + cpNum(n) + '</div>'
+      + '<div class="kc-s">' + cpEsc(x.sub) + '</div></div>';
+  };
+  var motivos = Object.keys(c.motivos).sort(function(a, b){
+    return c.motivos[b] - c.motivos[a]; });
+  box.innerHTML = '<div class="cd" style="border-top:3px solid var(--azm)">'
+    + '<div class="cd-t" style="justify-content:space-between">'
+    +   '<span>🧾 ' + cpNum(c.total) + ' linha(s) do relatório · '
+    +     cpNum(c.apto + c.idsim + c.idnao) + ' em conta, em ' + cpNum(c.nPros) + ' PRO(s) e '
+    +     cpNum(c.nRcs) + ' RC(s)</span>'
+    +   '<span style="display:flex;gap:8px">'
+    +     '<button class="btn btn-s" onclick="prcExportar()">⬇ Baixar Excel</button>'
+    +   '</span></div>'
+    + '<div style="font-size:11px;color:var(--tx2);line-height:1.8;margin-bottom:.7rem">'
+    +   'Os três cards valem só para <strong>cotação não deserta</strong> (coluna O) e '
+    +   '<strong>com data em APROVADO_EM</strong> (coluna AF). O que separa é a coluna '
+    +   '<strong>N (material idêntico)</strong> e a coluna <strong>U (observações)</strong>.'
+    + '</div>'
+    + '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:.75rem">'
+    +   PRC_CARDS.map(card).join('')
+    + '</div>'
+    + (c.fora
+        ? '<div style="font-size:11px;color:var(--tx2);margin-top:.6rem;line-height:1.7">'
+          + '<strong>' + cpNum(c.fora) + '</strong> linha(s) ficaram fora dos três cards: '
+          + motivos.map(function(m){
+              return cpEsc(m) + ' <strong>' + cpNum(c.motivos[m]) + '</strong>'; }).join(' · ')
+          + '.</div>'
+        : '')
+    + ((_prcBase.porLetra || []).length
+        ? '<div style="font-size:11px;color:var(--am);margin-top:.4rem">⚠ '
+          + cpNum(_prcBase.porLetra.length) + ' coluna(s) foram lidas pela POSIÇÃO, por não '
+          + 'terem o nome no cabeçalho: ' + cpEsc(_prcBase.porLetra.join(' · ')) + '.</div>'
+        : '')
+    + (_prcBase.arquivo
+        ? '<div style="font-size:10.5px;color:var(--tx2);margin-top:.5rem">Arquivo: <strong>'
+          + cpEsc(_prcBase.arquivo) + '</strong>'
+          + (_prcBase.atualizadoEm ? ' · guardado em '
+              + cpDataBR(String(_prcBase.atualizadoEm).slice(0, 10))
+              + (_prcBase.atualizadoPor ? ' por ' + cpEsc(_prcBase.atualizadoPor) : '') : '')
+          + '.</div>'
+        : '')
+    + (recado ? '<div style="font-size:11.5px;margin-top:.5rem">' + recado + '</div>' : '')
+    + '</div>';
+  prcRenderLista();
+}
+
+var PRC_COLS = [
+  { t:'Nº PRO',      k:'pro',      w:'90px' },
+  { t:'Item rel.',   k:'itemRel',  w:'60px' },
+  { t:'RC',          k:'rc',       w:'95px' },
+  { t:'Seq',         k:'seq',      w:'50px' },
+  { t:'NM',          k:'nm',       w:'90px' },
+  { t:'Texto breve', k:'texto',    w:'220px' },
+  { t:'Fornecedor',  k:'forn',     w:'200px' },
+  { t:'Pos.',        k:'posicao',  w:'45px' },
+  { t:'Idêntico',    k:'identico', w:'65px' },
+  { t:'Observações', k:'obs',      w:'260px' },
+  { t:'Aprovado em', k:'aprovEm',  w:'95px' },
+  { t:'Aprovado por',k:'aprovPor', w:'130px' },
+  { t:'Preço total', k:'precoTot', w:'95px' }
+];
+
+function prcRenderLista(){
+  var box = document.getElementById('prc-lista');
+  if (!box) return;
+  if (!_prcFiltro) { box.innerHTML = ''; return; }
+  var cfg = PRC_CARDS.filter(function(x){ return x.k === _prcFiltro; })[0];
+  if (!cfg) { box.innerHTML = ''; return; }
+  var l = prcLinhasDo(_prcFiltro);
+  var h = '<div class="cd" style="border-top:3px solid ' + cfg.cor + '">'
+    + '<div class="cd-t" style="justify-content:space-between">'
+    +   '<span>📄 ' + cpEsc(cfg.nome) + ' — ' + cpNum(l.length) + '</span>'
+    +   '<span style="display:flex;gap:8px">'
+    +     '<button class="btn btn-s" onclick="prcCopiar()">📋 Copiar</button>'
+    +     '<button class="btn btn-s" onclick="prcFiltrar(\'\')">✕ Fechar</button>'
+    +   '</span></div>';
+  if (!l.length) {
+    box.innerHTML = h + '<div style="font-size:12px;color:var(--tx2)">Nenhuma linha neste '
+      + 'card.</div></div>';
+    return;
+  }
+  h += '<div style="overflow:auto;max-height:540px"><table class="tb"><thead><tr>'
+    + PRC_COLS.map(function(c){
+        var e = (c.k === 'obs' || c.k === 'texto')
+          ? 'width:' + c.w : 'min-width:' + c.w;
+        return '<th style="' + e + '">' + cpEsc(c.t) + '</th>'; }).join('')
+    + '</tr></thead><tbody>';
+  l.slice(0, PRC_LISTA_MAX).forEach(function(x){
+    h += '<tr>' + PRC_COLS.map(function(c){
+      var v = x[c.k] || '';
+      if (c.k === 'pro' || c.k === 'rc')
+        return '<td style="font-weight:600;color:var(--az)">' + cpEsc(v) + '</td>';
+      if (c.k === 'obs' || c.k === 'texto')
+        return '<td style="font-size:10.5px;max-width:' + c.w + ';white-space:normal;'
+          + 'word-break:break-word">'
+          + cpEsc(String(v).replace(/\s+/g, ' ').slice(0, 160)) + '</td>';
+      return '<td style="font-size:11px">' + cpEsc(v) + '</td>';
+    }).join('') + '</tr>';
+  });
+  h += '</tbody></table></div>'
+    + (l.length > PRC_LISTA_MAX
+        ? '<div style="font-size:11px;color:var(--am);margin-top:5px">Mostrando as '
+          + cpNum(PRC_LISTA_MAX) + ' primeiras de ' + cpNum(l.length)
+          + ' — o Copiar e o Excel levam todas.</div>' : '');
+  box.innerHTML = h + '</div>';
+}
+
+function prcTxtLista(k){
+  var l = prcLinhasDo(k);
+  return PRC_COLS.map(function(c){ return c.t; }).join('\t') + '\n'
+    + l.map(function(x){
+        return PRC_COLS.map(function(c){
+          return String(x[c.k] || '').replace(/\s+/g, ' '); }).join('\t');
+      }).join('\n');
+}
+async function prcCopiar(){
+  try {
+    await navigator.clipboard.writeText(prcTxtLista(_prcFiltro));
+    prcRender('<span style="color:var(--vd)">✓ copiado.</span>');
+  } catch (e) {
+    prcRender('<span style="color:var(--vm)">✗ o navegador bloqueou a cópia.</span>');
+  }
+}
+
+function prcExportar(){
+  try {
+    if (!_prcBase || !_prcBase.linhas.length) { alert('Nenhum relatório carregado.'); return null; }
+    var wb = XLSX.utils.book_new();
+    var cab = PRC_CAMPOS.map(function(c){ return c[2][0]; });
+    PRC_CARDS.forEach(function(x){
+      var l = prcLinhasDo(x.k);
+      var aoa = [cab];
+      l.forEach(function(o){ aoa.push(PRC_CAMPOS.map(function(c){ return o[c[0]] || ''; })); });
+      var ws = XLSX.utils.aoa_to_sheet(aoa);
+      ws['!cols'] = PRC_CAMPOS.map(function(){ return { wch:16 }; });
+      XLSX.utils.book_append_sheet(wb, ws, x.nome.replace(/[\\\/\?\*\[\]:]/g, ' ').slice(0, 30));
+    });
+    var c = prcContar();
+    var resumo = [['Procureon — relatório de emissão de pedidos'],
+      ['Arquivo', _prcBase.arquivo || ''],
+      ['Linhas lidas', c.total], [],
+      ['Regra comum: coluna O (deserta) = NÃO e coluna AF (aprovado em) com data'], [],
+      ['Card', 'Linhas', 'Regra'],
+      ['APTO', c.apto, 'material idêntico SIM e observações vazia'],
+      ['VERIFICAR ID · SIM', c.idsim, 'material idêntico SIM e observações preenchida'],
+      ['VERIFICAR ID · NÃO', c.idnao, 'material idêntico NÃO, com ou sem observação'], [],
+      ['Fora dos cards', c.fora, '']];
+    Object.keys(c.motivos).forEach(function(m){ resumo.push(['', c.motivos[m], m]); });
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(resumo), 'Resumo');
+    var nome = 'Procureon_' + cpHojeISO().replace(/-/g, '') + '.xlsx';
+    XLSX.writeFile(wb, nome, { compression:true });
+    return { arquivo:nome, apto:c.apto, idsim:c.idsim, idnao:c.idnao };
+  } catch (e) { alert('Não consegui exportar: ' + (e && e.message ? e.message : e)); return null; }
 }
 
 // ══ REAPROVEITAMENTO · HISTÓRICO (11/12) ═══════════════════════
@@ -57043,6 +57532,7 @@ function aaCompletoFiltrar(){
 
   aaCompletoRenderTabela();
   aaCompletoRenderKpis();
+  try { aacDvfRender(); } catch (e) { console.warn('aacDvfRender:', e); }
 }
 
 function aaCompletoLimpar(){
@@ -57051,6 +57541,153 @@ function aaCompletoLimpar(){
   });
   const b=document.getElementById('aac-f-busca'); if(b) b.value='';
   aaCompletoFiltrar();
+}
+
+// ══ 1º APTO COM DESVIO DE FABRICANTE (11/12) ═══════════════════
+//
+// André: "no Analista Completo, quando o primeiro colocado apto for
+// DESVIO DE FABRICANTE — usando como modelo a RC 36689072 — preciso
+// que você me traga uma relação de RC + item + oportunidade + item da
+// OP que estão nesta situação."
+//
+// O "primeiro apto" é o mesmo da Análise NM, para as duas telas não
+// terem contas diferentes: menor POSICAO entre os Aprovados cujo
+// Analista Automático não diz "não analisar" (o ajuste de status feito
+// na tela vale aqui também).
+//
+// O desvio é reconhecido pelo texto do Analista Automático daquele
+// fornecedor. Entram os dois jeitos que a regra escreve:
+//   "1º CLASSIFICADO-DESVIO FABRICANTE"               (ele é o posição 1)
+//   "CLASSIFICAÇÃO <ae>-DESVIO FABRICANTE DIFERENTE"  (o 1 saiu do fluxo)
+function _aacTxtPlano(v){
+  return String(v == null ? '' : v).toUpperCase()
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ').trim();
+}
+function _aacEhDesvioFab(aa){
+  var t = _aacTxtPlano(aa);
+  return t.indexOf('DESVIO FABRICANTE') !== -1 || t.indexOf('DESVIO DE FABRICANTE') !== -1;
+}
+
+// o 1º apto de cada item, na mesma regra da Análise NM
+function aacPrimeirosAptos(){
+  var grupos = {};
+  (_aacDados || []).forEach(function(r){
+    var rc = _g(r,'rc'), seq = _g(r,'seq'), op = _g(r,'op'), iop = _g(r,'itemop');
+    var chave = [rc, seq, op, iop].map(function(v){ return v === '—' ? '' : v; }).join('|');
+    (grupos[chave] = grupos[chave] || []).push(r);
+  });
+  var out = [];
+  Object.keys(grupos).forEach(function(chave){
+    var aptos = grupos[chave].filter(function(r){
+      var ap = _g(r,'aprovado').trim().toLowerCase();
+      var aa = _gaa(r).toLowerCase();
+      return ap === 'aprovado' && !aa.includes('não analisar') && !aa.includes('nao analisar');
+    });
+    if (!aptos.length) return;
+    aptos.sort(function(a, b){
+      return ((parseFloat(_g(a,'posicao')) || 9999) - (parseFloat(_g(b,'posicao')) || 9999)); });
+    var r = aptos[0], p = chave.split('|');
+    out.push({ chave:chave, rc:p[0], seq:p[1], op:p[2], iop:p[3],
+               pos:_g(r,'posicao'), forn:_g(r,'fornecedor'), aa:_gaa(r),
+               ff:_g(r,'fab_forn'), fp:_g(r,'fab_pb'),
+               pf:_g(r,'pn_forn'), pp:_g(r,'pn_pb'),
+               analista:_g(r,'analista'), fila:_g(r,'fila') });
+  });
+  out.sort(function(a, b){
+    return String(a.rc).localeCompare(String(b.rc))
+        || String(a.seq).localeCompare(String(b.seq)); });
+  return out;
+}
+
+function aacDesvioFab(){
+  return aacPrimeirosAptos().filter(function(x){ return _aacEhDesvioFab(x.aa); });
+}
+
+var _aacDvfAberto = false;
+function aacDvfToggle(){ _aacDvfAberto = !_aacDvfAberto; aacDvfRender(); }
+
+function aacDvfTxt(){
+  var l = aacDesvioFab();
+  var cab = ['RC','Item da RC','Oportunidade','Item da OP','Posição','Fornecedor',
+             'Fabricante (Fornecedor)','Fabricante (Petrobras)','Analista Automático'];
+  return cab.join('\t') + '\n' + l.map(function(x){
+    return [x.rc, x.seq, x.op, x.iop, x.pos, x.forn, x.ff, x.fp, x.aa].join('\t');
+  }).join('\n');
+}
+async function aacDvfCopiar(){
+  try { await navigator.clipboard.writeText(aacDvfTxt()); aacDvfRender('✓ copiado.'); }
+  catch (e) { aacDvfRender('✗ o navegador bloqueou a cópia.'); }
+}
+function aacDvfExcel(){
+  try {
+    var l = aacDesvioFab();
+    if (!l.length) { alert('Nenhum item com o 1º apto em desvio de fabricante.'); return null; }
+    var aoa = [['RC','Item da RC','Oportunidade','Item da OP','Posição','Fornecedor',
+                'Fabricante (Fornecedor)','Fabricante (Petrobras)',
+                'Material/PN (Fornecedor)','Material/PN (Petrobras)',
+                'Analista Automático','Analista','Fila']];
+    l.forEach(function(x){ aoa.push([x.rc, x.seq, x.op, x.iop, x.pos, x.forn, x.ff, x.fp,
+      x.pf, x.pp, x.aa, x.analista, x.fila].map(function(v){ return v === '—' ? '' : v; })); });
+    var ws = XLSX.utils.aoa_to_sheet(aoa);
+    ws['!cols'] = [{wch:12},{wch:10},{wch:14},{wch:10},{wch:9},{wch:34},{wch:24},{wch:24},
+                   {wch:22},{wch:22},{wch:40},{wch:16},{wch:16}];
+    var wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Desvio de fabricante');
+    var nome = 'Desvio_fabricante_1o_apto_'
+      + new Date().toLocaleDateString('pt-BR').split('/').join('-') + '.xlsx';
+    XLSX.writeFile(wb, nome, { compression:true });
+    return { arquivo:nome, n:l.length };
+  } catch (e) { alert('Não consegui baixar: ' + (e && e.message ? e.message : e)); return null; }
+}
+
+function aacDvfRender(recado){
+  var box = document.getElementById('aac-dvf');
+  if (!box) return;
+  if (!(_aacDados || []).length) { box.innerHTML = ''; return; }
+  var l = aacDesvioFab();
+  var rcs = Object.keys(l.reduce(function(o, x){ o[x.rc] = 1; return o; }, {})).length;
+  var h = '<div class="cd" style="border-top:3px solid var(--am)">'
+    + '<div class="cd-t" style="justify-content:space-between">'
+    +   '<span>🔧 1º apto com DESVIO DE FABRICANTE — ' + cpNum(l.length) + ' item(ns) em '
+    +     cpNum(rcs) + ' RC(s)</span>'
+    +   '<span style="display:flex;gap:8px">'
+    +     (l.length ? '<button class="btn btn-s" onclick="aacDvfCopiar()">📋 Copiar</button>'
+            + '<button class="btn btn-s" onclick="aacDvfExcel()">⬇ Baixar Excel</button>' : '')
+    +     '<button class="btn btn-s" onclick="aacDvfToggle()">'
+    +       (_aacDvfAberto ? '✕ Fechar' : '👁 Ver a relação') + '</button>'
+    +   '</span></div>'
+    + '<div style="font-size:11px;color:var(--tx2);line-height:1.7">'
+    +   'O <strong>1º colocado apto</strong> de cada item é o de menor posição entre os '
+    +   '<strong>Aprovados</strong> cujo Analista Automático não diz "não analisar" — o '
+    +   'ajuste de status feito nesta tela vale aqui. Entram os dois textos de desvio: '
+    +   '<em>1º CLASSIFICADO-DESVIO FABRICANTE</em> e <em>CLASSIFICAÇÃO …-DESVIO FABRICANTE '
+    +   'DIFERENTE</em>.</div>'
+    + (recado ? '<div style="font-size:11.5px;margin-top:.4rem">' + cpEsc(recado) + '</div>' : '');
+  if (_aacDvfAberto) {
+    if (!l.length) {
+      h += '<div style="font-size:12px;color:var(--tx2);margin-top:.5rem">Nenhum item nesta '
+        + 'situação na base carregada.</div>';
+    } else {
+      h += '<div class="tw" style="max-height:420px;margin-top:.6rem"><table><thead><tr>'
+        + '<th>RC</th><th>Item da RC</th><th>Oportunidade</th><th>Item da OP</th>'
+        + '<th>Posição</th><th>Fornecedor</th><th>Fabric. (Forn)</th><th>Fabric. (PB)</th>'
+        + '<th>Analista Automático</th></tr></thead><tbody>'
+        + l.map(function(x){
+            return '<tr><td style="font-weight:700;color:var(--az)">' + cpEsc(x.rc) + '</td>'
+              + '<td>' + cpEsc(x.seq) + '</td>'
+              + '<td style="font-size:11px">' + cpEsc(x.op) + '</td>'
+              + '<td>' + cpEsc(x.iop) + '</td>'
+              + '<td style="text-align:center">' + cpEsc(x.pos) + '</td>'
+              + '<td style="font-size:11px">' + cpEsc(x.forn) + '</td>'
+              + '<td style="font-size:11px">' + cpEsc(x.ff) + '</td>'
+              + '<td style="font-size:11px">' + cpEsc(x.fp) + '</td>'
+              + '<td style="font-size:10.5px">' + cpEsc(x.aa) + '</td></tr>';
+          }).join('')
+        + '</tbody></table></div>';
+    }
+  }
+  box.innerHTML = h + '</div>';
 }
 
 function aaCompletoRenderKpis(){
