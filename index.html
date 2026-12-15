@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '15/12 11:15';
+var GTO_BUILD = '15/12 12:20';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -32866,8 +32866,8 @@ function rpdNoPrazo(enc){
 function rpdAnalisar(){
   var base = _rpdReap;
   var o = { ok:!!(base && base.linhas.length), total:0,
-            por:{}, cat:{ apto:0, naoapto:0, consultar:0, bloqueado:0 },
-            catItens:{ apto:0, naoapto:0, consultar:0, bloqueado:0 },
+            por:{}, cat:{ apto:0, naoapto:0, consultar:0, bloqueado:0, noprazo:0 },
+            catItens:{ apto:0, naoapto:0, consultar:0, bloqueado:0, noprazo:0 },
             bloq:{ pedido:0, eliminado:0, concluida:0 }, noPrazo:0,
             mudou:0, mudouPetroLevel:0, mudouPara:{},
             // ── O PEDIDO DE CADA APTO (10/12) ──────────────────────
@@ -32918,6 +32918,14 @@ function rpdAnalisar(){
       ? rpdBloqueio(d) : '';
     l.noPrazo = rpdNoPrazo(d ? d.enc : '');
     if (l.bloqueio) l.catFinal = 'bloqueado';
+    // ── A OP AINDA ABERTA SAI DA MÃO DA EQUIPE (15/12) ──────────
+    // André: "tem como não colocar esses itens para o pessoal?"
+    // Antes (11/12) ele tinha pedido só o aviso na coluna F, com o
+    // item seguindo apto. Agora o item sai dos aptos e espera num card
+    // próprio: assim não entra na distribuição, nem na planilha do
+    // modelo, nem no script. Quando a OP fechar, a data vira passado e
+    // ele volta sozinho para os aptos — nada é apagado.
+    else if (l.catFinal === 'apto' && l.noPrazo) l.catFinal = 'noprazo';
     // o pedido sai da medição do Controle de Pedidos, pela chave RC+item
     l.pedido = _rpdPedido(l.rc, l.seq);
     l.pedStatus = l.pedido ? _rpdPedStatus(l.rc, l.seq) : '';
@@ -32936,8 +32944,8 @@ function rpdAnalisar(){
         o.itens[l.chave] = l;
         o.catItens[l.catFinal] = (o.catItens[l.catFinal] || 0) + 1;
         if (l.catFinal === 'bloqueado') o.bloq[l.bloqueio] = (o.bloq[l.bloqueio] || 0) + 1;
+        if (l.catFinal === 'noprazo') o.noPrazo++;
         if (l.catFinal === 'apto') {
-          if (l.noPrazo) o.noPrazo++;
           var _e = o.emissao;
           if (l.pedido) _e.comPedido++;
           if (l.pedStatus === 'emitido') _e.emitidos++;
@@ -33369,9 +33377,9 @@ var RPD_FILTROS = {
   // as regras K, L e M (11/12)
   bloqueado: { nome:'Não seguem para Reap (regras K, L e M)',
                f:function(l){ return l.status === RPD_ST.ap && l.catFinal === 'bloqueado'; } },
-  noprazo:   { nome:'Aptos com oportunidade no prazo',
-               f:function(l){ return l.status === RPD_ST.ap && l.catFinal === 'apto'
-                 && l.noPrazo; } }
+  noprazo:   { nome:'Oportunidade no prazo — aguardando fechar a OP',
+               f:function(l){ return l.status === RPD_ST.ap
+                 && l.catFinal === 'noprazo'; } }
 };
 function rpdFiltrar(k){
   _rpdFiltro = (_rpdFiltro === k) ? '' : (k || '');
@@ -33445,15 +33453,16 @@ function _rpdListaHtml(nome, l, fnFiltrar, fnCopiar, nota){
       +   (x.status === RPD_ST.ap
             ? (x.catFinal === 'apto'
                 ? '<span style="color:var(--vd);font-weight:600">apto</span>'
-                  + (x.noPrazo ? '<div style="font-size:10px;color:var(--am)">oportunidade '
-                      + 'no prazo</div>' : '')
+               : (x.catFinal === 'noprazo'
+                ? '<span style="color:var(--am);font-weight:600">oportunidade no prazo</span>'
+                  + '<div style="font-size:10px;color:var(--am)">aguarda fechar a OP</div>'
                : (x.catFinal === 'naoapto'
                    ? '<span style="color:var(--vm)">não apto</span>'
                    : (x.catFinal === 'bloqueado'
                        ? '<span style="color:var(--vm);font-weight:600">não segue · '
                          + cpEsc(RPD_BLOQ_NOME[x.bloqueio] || x.bloqueio) + '</span>'
                        : '<span style="color:var(--am)">consultar · ' + cpEsc(x.motivo)
-                         + '</span>')))
+                         + '</span>'))))
             : '—') + '</td>'
       + '<td style="max-width:260px">' + cpEsc(String(x.texto || '').slice(0, 54)) + '</td>'
       + '<td style="max-width:200px;font-size:11px">'
@@ -33476,11 +33485,12 @@ function _rpdListaTxt(l){
              'Preço total','Nº acompanhamento','Pedido','Status do pedido'];
   return cab.join('\t') + '\n' + (l || []).map(function(x){
     var cl = x.status !== RPD_ST.ap ? ''
-      : (x.catFinal === 'apto' ? 'apto' + (x.noPrazo ? ' · oportunidade no prazo' : '')
+      : (x.catFinal === 'apto' ? 'apto'
+         : (x.catFinal === 'noprazo' ? 'oportunidade no prazo · aguarda fechar a OP'
          : (x.catFinal === 'naoapto' ? 'não apto'
             : (x.catFinal === 'bloqueado'
                 ? 'não segue · ' + (RPD_BLOQ_NOME[x.bloqueio] || x.bloqueio)
-                : 'consultar · ' + x.motivo)));
+                : 'consultar · ' + x.motivo))));
     return [x.rc, x.seq, x.grupo, x.status, cl, x.texto, x.forn, x.precoTot,
             x.acomp || '', x.pedido || '', x.pedStatus || ''].join('\t');
   }).join('\n');
@@ -34140,6 +34150,8 @@ function rpeRender(recado){
           : 'de ' + cpNum(a.cat.apto) + ' aptos — nenhum pedido ainda',
         'var(--vd)', 'apto')
     + card('NÃO APTOS', cpNum(a.cat.naoapto), 'INEX e FAST', 'var(--vm)', 'naoapto')
+    + card('OPORTUNIDADE NO PRAZO', cpNum(a.cat.noprazo),
+        'aguardando fechar a OP', a.cat.noprazo ? 'var(--am)' : 'var(--vd)', 'noprazo')
     + card('NÃO SEGUEM PARA REAP', cpNum(a.cat.bloqueado),
         (a.bloq.pedido ? cpNum(a.bloq.pedido) + ' com pedido' : '')
         + (a.bloq.eliminado ? (a.bloq.pedido ? ' · ' : '') + cpNum(a.bloq.eliminado)
@@ -34160,9 +34172,11 @@ function rpeRender(recado){
     +   'pela chave RC+item na DADOS REAP: <strong>K</strong> (status do processo 2, 3, 5 '
     +   'ou 8 — o pedido já existe), <strong>L</strong> (item eliminado) e <strong>M</strong> '
     +   '(RC concluída). Cada uma sozinha já tira o item.'
-    +   (a.noPrazo ? ' <strong style="color:var(--am)">' + cpNum(a.noPrazo) + '</strong> dos '
-        + 'aptos estão com <strong>oportunidade no prazo</strong> (data de encerramento hoje '
-        + 'ou depois) e saem com esse aviso na coluna F da planilha.' : '')
+    +   (a.noPrazo ? ' <strong style="color:var(--am)">Oportunidade no prazo</strong> é a '
+        + 'data de encerramento da OP hoje ou depois (coluna R): são <strong>'
+        + cpNum(a.noPrazo) + '</strong>, e eles <strong>não vão para a equipe</strong> — '
+        + 'ficam esperando a OP fechar, fora da distribuição, da planilha do modelo e do '
+        + 'script. Quando a data passar, voltam sozinhos para os aptos.' : '')
     +   '</div>'
     + '<div style="font-size:11px;color:var(--tx2);margin-top:.5rem;line-height:1.7">'
     +   'O card <strong>Aptos a seguir para Reap</strong> mostra quantos ainda '
@@ -34597,7 +34611,8 @@ var RPD_EXCEL_EXTRA = [
   { t:'Classificação Level',   wch:22, v:function(l){
       if (l.status !== RPD_ST.ap) return '';
       return l.catFinal === 'apto' ? 'Apto a seguir para Reap'
-        : (l.catFinal === 'naoapto' ? 'Não apto' : 'A consultar'); } },
+        : (l.catFinal === 'noprazo' ? 'Oportunidade no prazo'
+        : (l.catFinal === 'naoapto' ? 'Não apto' : 'A consultar')); } },
   { t:'Motivo da consulta',    wch:18, v:function(l){ return l.motivo || ''; } },
   { t:'Não segue para Reap',   wch:18, v:function(l){
       return l.bloqueio ? (RPD_BLOQ_NOME[l.bloqueio] || l.bloqueio) : ''; } }
