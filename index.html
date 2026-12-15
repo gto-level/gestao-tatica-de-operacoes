@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '15/12 14:40';
+var GTO_BUILD = '15/12 17:30';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -24649,6 +24649,12 @@ function gpItens(){
 var RPG_DOC = 'reap_gov_status';
 // 15/12 — este status não é só etiqueta: ele TIRA o item dos aptos.
 var RPG_NAO_SEGUE = 'não seguirá por reap';
+// 15/12 — o status que a Q18 põe sozinha. André: "esses itens que
+// estão na Q18 pode mover direto para o card Reap não realizado; o
+// status pode colocar automático Q18." Ele NÃO entra na lista de
+// escolha: quem decide é a base Q18, não o comprador — some sozinho se
+// o fornecedor sair de lá.
+var RPG_Q18 = 'Q18 — fornecedor impedido';
 var RPG_STATUS = ['pedido salvo', 'pedido memorizado', 'oportunidade no prazo',
   RPG_NAO_SEGUE, 'pendente', 'pendente PMM', 'pendente urgente',
   'ag. direcionamento'];
@@ -25606,14 +25612,14 @@ async function rphSincronizar(gravar){
   var r = { novos:0, pedidos:0, atualizados:0, total:0, ok:true, lote:'' };
   if (!_rph.carregado) await rphCarregar();
   var aptos = [];
-  // os aptos e também os que ele tirou do reap pelo status (15/12):
-  // esses continuam valendo histórico — é o que a aba "Reap não
-  // realizado" mostra, com o status e o comentário dele
+  // os aptos e também os que saíram do reap mas continuam valendo
+  // histórico (15/12): os que ele tirou pelo status e os barrados pela
+  // Q18 — é o que a aba "Reap não realizado" mostra
   try {
     var _a = rpdAnalisar();
     aptos = rpdLinhasDoFiltro(_a, 'apto').concat(
       rpdLinhasDoFiltro(_a, 'bloqueado').filter(function(l){
-        return l.bloqueio === 'marcado'; }));
+        return l.bloqueio === 'marcado' || l.bloqueio === 'q18'; }));
   } catch (e) { aptos = []; }
   r.lote = (_rpdReap && _rpdReap.lote) || '';
   aptos.forEach(function(l){
@@ -25629,6 +25635,11 @@ async function rphSincronizar(gravar){
     if (dono && o.c !== dono) { o.c = dono; r.atualizados++; }
     if (r.lote && o.l !== r.lote) { o.l = r.lote; r.atualizados++; }
     if (!o.g && l.grupo) o.g = l.grupo;
+    // o impedimento da Q18 fica guardado com o item: assim a aba diz o
+    // motivo mesmo numa sessão em que a base Q18 não foi carregada
+    if (l.bloqueio === 'q18' && o.q !== (l.q18 || 'Impedido')) {
+      o.q = l.q18 || 'Impedido'; r.atualizados++;
+    }
     // o pedido, quando a medição já conhece. Uma vez guardado, fica:
     // a medição de amanhã pode não trazer mais esse pedido.
     if (!o.p) {
@@ -25637,6 +25648,19 @@ async function rphSincronizar(gravar){
       if (ped) { o.p = ped; o.pem = cpHojeISO(); r.pedidos++; }
     }
   });
+  // E o contrário: quem saiu da Q18 perde a marca na mesma hora, mesmo
+  // que não esteja mais entre os aptos (um item "a consultar", por
+  // exemplo) — senão a aba continuaria mostrando um impedimento que
+  // não existe mais. Item de outro lote, que o lote carregado não
+  // conhece, fica como está.
+  try {
+    var _ix = (_a && _a.itens) || {};
+    Object.keys(_rph.itens).forEach(function(k){
+      var o = _rph.itens[k], cur = _ix[k];
+      if (!o || !cur) return;
+      if (o.q && cur.bloqueio !== 'q18') { delete o.q; r.atualizados++; }
+    });
+  } catch (e) { console.warn('rphSincronizar/q18:', e); }
   r.total = Object.keys(_rph.itens).length;
   // teto de segurança: se um dia passar do limite, sai o mais antigo
   if (r.total > RPH_MAX) {
@@ -25662,12 +25686,16 @@ function rphLinhas(){
     try { med = RPG_DA_MEDICAO[gpPedidoStatusDe(o.r, o.i)] || ''; } catch (e) {}
     var linha = { chave:k, comprador:o.c || '', lote:o.l || '', rc:o.r || '',
                   item:o.i || '', grupo:o.g || '', pedido:o.p || '',
-                  st:(g && g.st) || '', obs:(g && g.obs) || '', em:o.em || '' };
+                  st:(g && g.st) || '', obs:(g && g.obs) || '', em:o.em || '',
+                  q18:o.q || '' };
     if (linha.pedido) com.push(linha);
     else {
+      // a Q18 manda: o item está barrado pela base, e o status é dela —
+      // não é escolha de comprador, por isso entra na frente
+      if (linha.q18) { linha.st = RPG_Q18; linha.fonte = 'Q18'; }
       // sem número guardado, mas a medição de agora já diz que virou
       // pedido: mostro o status dela em vez de deixar em branco
-      if (!linha.st && med) linha.st = med;
+      else if (!linha.st && med) linha.st = med;
       sem.push(linha);
     }
   });
@@ -25795,7 +25823,8 @@ function rphRender(recado){
     +   'da última vez em que o item apareceu. O <strong>pedido</strong> entra sozinho quando '
     +   'a medição do Controle de Pedidos mostra que ele saiu, e não sai mais. O '
     +   '<strong>status</strong> e o <strong>comentário</strong> são os mesmos do card '
-    +   '<strong>Reaproveitamento</strong> da Governança: mudar aqui muda lá.'
+    +   '<strong>Reaproveitamento</strong> da Governança: mudar aqui muda lá. Os itens '
+    +   'barrados pela <strong>Q18</strong> entram aqui sozinhos, já com o status.'
     +   (nLotes ? '<br>Por lote: ' + Object.keys(lotes).sort().map(function(k){
           return cpEsc(k) + ' <strong>' + cpNum(lotes[k]) + '</strong>'; }).join(' · ') : '')
     + '</div>'
@@ -25864,30 +25893,45 @@ function rphRender(recado){
       h2 += '<div style="font-size:12px;color:var(--tx2)">Todo o histórico já virou '
         + 'pedido — nada em aberto.</div>';
     } else {
+      var nQ18 = ls.sem.filter(function(x){ return x.q18; }).length;
       h2 += '<div style="font-size:11px;color:var(--tx2);line-height:1.7;'
         + 'margin-bottom:.5rem">O <strong>status</strong> e o <strong>comentário</strong> '
         + 'já vêm preenchidos do card <strong>Reaproveitamento</strong> da Governança — '
-        + 'é o mesmo dado, mudar aqui muda lá.</div>'
+        + 'é o mesmo dado, mudar aqui muda lá.'
+        + (nQ18 ? ' <strong style="color:var(--vm)">' + cpNum(nQ18) + '</strong> '
+            + 'item(ns) vieram direto da <strong>Q18 — fornecedor impedido</strong>: o '
+            + 'status é automático e não se escolhe, porque quem decide é a base. Se o '
+            + 'fornecedor sair da Q18, o item volta sozinho para os aptos.' : '')
+        + '</div>'
         + '<div style="overflow:auto;max-height:520px"><table class="tb"><thead><tr>'
         + '<th>Comprador</th><th>Lote</th><th>RC</th><th>Item</th><th>Status</th>'
         + '<th>Comentário</th></tr></thead><tbody>';
       ls.sem.slice(0, RPH_LISTA_MAX).forEach(function(x){
         var k = cpEsc(x.chave).replace(/'/g, "\\'");
-        var cor = x.st === 'não seguirá por reap' ? 'var(--vm)'
+        var cor = (x.st === RPG_NAO_SEGUE || x.q18) ? 'var(--vm)'
           : (x.st ? 'var(--az)' : 'var(--tx2)');
         h2 += '<tr><td style="font-size:10.5px;font-weight:600">' + cpEsc(x.comprador || '—')
           +   '</td>'
           + '<td style="font-size:11px">' + cpEsc(x.lote || '—') + '</td>'
           + '<td style="font-weight:600">' + cpEsc(x.rc) + '</td>'
           + '<td>' + cpEsc(x.item) + '</td>'
-          + '<td><select onchange="rphSalvar(\'' + k + '\',\'st\',this.value)"'
-          +   ' style="font-size:11.5px;padding:3px 6px;font-weight:600;border:1.5px solid '
-          +   (x.st ? cor : 'var(--brd)') + ';border-radius:6px;color:' + cor + '">'
-          +   '<option value="">— escolha —</option>'
-          +   RPG_STATUS.map(function(o){
-                return '<option value="' + cpEsc(o) + '"' + (x.st === o ? ' selected' : '')
-                  + '>' + cpEsc(o) + '</option>'; }).join('')
-          + '</select></td>'
+          // o barrado pela Q18 não tem escolha de status: quem decide é
+          // a base. Some sozinho quando o fornecedor sair de lá.
+          + (x.q18
+              ? '<td><span style="font-size:11.5px;font-weight:700;color:var(--vm)">🚫 '
+                + cpEsc(RPG_Q18) + '</span>'
+                + '<div style="font-size:9.5px;color:var(--tx2)">automático pela base Q18'
+                + (x.q18 !== 'Impedido' ? ' · ' + cpEsc(x.q18) : '') + '</div></td>'
+              : '<td><select onchange="rphSalvar(\'' + k + '\',\'st\',this.value)"'
+                +   ' style="font-size:11.5px;padding:3px 6px;font-weight:600;'
+                +   'border:1.5px solid '
+                +   (x.st ? cor : 'var(--brd)') + ';border-radius:6px;color:' + cor + '">'
+                +   '<option value="">— escolha —</option>'
+                +   RPG_STATUS.map(function(o){
+                      return '<option value="' + cpEsc(o) + '"'
+                        + (x.st === o ? ' selected' : '') + '>' + cpEsc(o)
+                        + '</option>'; }).join('')
+                + '</select></td>')
           + '<td><input value="' + cpEsc(x.obs || '') + '" placeholder="observação"'
           +   ' onchange="rphSalvar(\'' + k + '\',\'obs\',this.value)"'
           +   ' style="width:240px;font-size:11.5px;padding:4px 7px;border:1.5px solid '
@@ -32905,7 +32949,9 @@ var RPD_BLOQ_NOME = {
   eliminado: 'item eliminado',
   concluida: 'RC concluída',
   // 15/12 — não vem da planilha: foi o comprador quem marcou
-  marcado:   'marcado pelo comprador'
+  marcado:   'marcado pelo comprador',
+  // 15/12 — o fornecedor ganhador está na Q18 (fornecedor impedido)
+  q18:       'fornecedor impedido (Q18)'
 };
 
 // A oportunidade ainda aberta: a data de encerramento é hoje ou
@@ -32923,7 +32969,8 @@ function rpdAnalisar(){
   var o = { ok:!!(base && base.linhas.length), total:0,
             por:{}, cat:{ apto:0, naoapto:0, consultar:0, bloqueado:0, noprazo:0 },
             catItens:{ apto:0, naoapto:0, consultar:0, bloqueado:0, noprazo:0 },
-            bloq:{ pedido:0, eliminado:0, concluida:0, marcado:0 }, noPrazo:0,
+            bloq:{ pedido:0, eliminado:0, concluida:0, marcado:0, q18:0 }, noPrazo:0,
+            q18Pronta:(typeof rpdQ18Pronta === 'function') ? rpdQ18Pronta() : false,
             mudou:0, mudouPetroLevel:0, mudouPara:{},
             // ── O PEDIDO DE CADA APTO (10/12) ──────────────────────
             // André: "dentro dos aptos a seguir para Reap vamos
@@ -32975,6 +33022,20 @@ function rpdAnalisar(){
     // o pedido sai da medição do Controle de Pedidos, pela chave RC+item
     l.pedido = _rpdPedido(l.rc, l.seq);
     l.pedStatus = l.pedido ? _rpdPedStatus(l.rc, l.seq) : '';
+    // ── O FORNECEDOR GANHADOR ESTÁ NA Q18 (15/12) ───────────────
+    // André: "tenho um fornecedor que está na Q18 que você não
+    // conseguiu barrar — cod SAP 10251973." Até agora a Q18 só
+    // preenchia a coluna AN do MAPA: o item ia para a equipe assim
+    // mesmo, com o aviso na planilha. Agora ela BARRA, igual ao
+    // Procureon: o item sai dos aptos e do "a consultar" com o motivo
+    // "fornecedor impedido (Q18)". O confronto é o mesmo de sempre —
+    // Código SAP da linha do REAP contra COD SAP AJUST da Q18.
+    l.q18 = (l.catFinal === 'apto' || l.catFinal === 'consultar')
+      ? ((typeof rpdQ18De === 'function') ? (rpdQ18De(l.sap) || '') : '') : '';
+    // Se o pedido JÁ foi emitido, não há o que barrar: o item fica nos
+    // aptos como emitido, e a coluna AN do MAPA continua dizendo que o
+    // fornecedor está impedido.
+    if (!l.bloqueio && !l.pedido && l.q18) l.bloqueio = 'q18';
     // ── O COMPRADOR TIROU O ITEM DO REAP (15/12) ────────────────
     // Status "não seguirá por reap" no card da Governança: sai dos
     // aptos com o motivo "marcado pelo comprador". Se o item já tem
@@ -33529,7 +33590,10 @@ function _rpdListaHtml(nome, l, fnFiltrar, fnCopiar, nota){
             : '—') + '</td>'
       + '<td style="max-width:260px">' + cpEsc(String(x.texto || '').slice(0, 54)) + '</td>'
       + '<td style="max-width:200px;font-size:11px">'
-      +   cpEsc(String(x.forn || '').slice(0, 32)) + '</td>'
+      +   cpEsc(String(x.forn || '').slice(0, 32))
+      +   (x.q18 ? '<div style="font-size:10px;color:var(--vm);font-weight:600">🚫 Q18 · '
+            + cpEsc(x.sap || '') + (x.q18 !== 'Impedido' ? ' · ' + cpEsc(x.q18) : '')
+            + '</div>' : '') + '</td>'
       + '<td style="text-align:right;font-size:11px">' + cpEsc(x.precoTot || '') + '</td>'
       + '<td style="font-size:11px">' + cpEsc(x.acomp || '') + '</td>'
       + '<td style="font-size:11px;white-space:nowrap">' + _rpdPedCel(x) + '</td>'
@@ -33597,6 +33661,10 @@ async function rpdAbrir(){
       if (typeof gpPedidoIxLimpar === 'function') gpPedidoIxLimpar();
     }
   } catch (e) { console.warn('rpdAbrir/pedIx:', e); }
+  // e a Q18 do Montar base: é ela que barra o fornecedor impedido
+  try {
+    if (typeof q18pCarregar === 'function' && !rpdQ18Pronta()) await q18pCarregar();
+  } catch (e) { console.warn('rpdAbrir/q18:', e); }
   // sem base na sessão, busca a que está guardada — é o que faz a aba
   // abrir pronta em qualquer máquina
   if (!_rpdReap) {
@@ -34221,6 +34289,7 @@ function rpeRender(recado){
           if (a.bloq.pedido)    ps.push(cpNum(a.bloq.pedido) + ' com pedido');
           if (a.bloq.eliminado) ps.push(cpNum(a.bloq.eliminado) + ' eliminados');
           if (a.bloq.concluida) ps.push(cpNum(a.bloq.concluida) + ' RC concluída');
+          if (a.bloq.q18)       ps.push(cpNum(a.bloq.q18) + ' Q18');
           if (a.bloq.marcado)   ps.push(cpNum(a.bloq.marcado) + ' marcados');
           return ps.join(' · ') || 'regras K, L e M';
         })(),
@@ -34237,6 +34306,17 @@ function rpeRender(recado){
     +   'pela chave RC+item na DADOS REAP: <strong>K</strong> (status do processo 2, 3, 5 '
     +   'ou 8 — o pedido já existe), <strong>L</strong> (item eliminado) e <strong>M</strong> '
     +   '(RC concluída). Cada uma sozinha já tira o item.'
+    +   ' Entra aqui também o <strong>fornecedor impedido na Q18</strong>: o Código SAP '
+    +   'do ganhador confrontado com o COD SAP AJUST da planilha <strong>Q18 — '
+    +   'Fornecedor impedido</strong> do Montar base'
+    +   (a.q18Pronta
+        ? ' — são <strong style="color:var(--vm)">' + cpNum(a.bloq.q18) + '</strong>'
+          + ((_q18Ped && _q18Ped.arquivo)
+              ? ' (base <strong>' + cpEsc(_q18Ped.arquivo) + '</strong>, '
+                + cpNum((_q18Ped && _q18Ped.impedidos) || 0) + ' impedidos)' : '') + '.'
+        : ' — <strong style="color:var(--am)">a base Q18 não está carregada nesta '
+          + 'sessão, então nenhum fornecedor está sendo barrado por ela</strong>; '
+          + 'suba-a no Montar base.')
     +   (a.bloq.marcado ? ' Além delas, <strong>' + cpNum(a.bloq.marcado) + '</strong> '
         + 'item(ns) com o status <strong>não seguirá por reap</strong> no card '
         + 'Reaproveitamento da Governança: você mesmo tirou, e para trazer de volta é '
@@ -34594,7 +34674,7 @@ function rpdMontarModeloReap(){
   ws['!autofilter'] = { ref: XLSX.utils.encode_range({
     s:{ r:0, c:0 }, e:{ r:Math.max(1, aoa.length) - 1, c:RPD_MODELO_COLS.length - 1 } }) };
   return { ws:ws, n:aptos.length, semMapa:semMapa, semResp:semResp,
-           q18:nQ18, semSap:semSap, q18Pronta:rpdQ18Pronta(),
+           q18:nQ18, q18Fora:a.bloq.q18 || 0, semSap:semSap, q18Pronta:rpdQ18Pronta(),
            q18Base:(_q18Ped && _q18Ped.arquivo) || '',
            semDono:aptos.filter(function(l){ return !_rpdDist.itens[l.chave]; }).length };
 }
@@ -34622,16 +34702,18 @@ function rpdExportarModelo(){
       // por falta de base é diferente de coluna AN vazia porque
       // nenhum fornecedor está impedido
       + (!m.q18Pronta
-          ? ' <span style="color:var(--am)">· <strong>coluna AN (Q18) em branco</strong>: '
-            + 'a base Q18 — Fornecedor impedido não está carregada; suba-a no Montar '
-            + 'base</span>'
-          : (m.q18
-              ? ' <span style="color:var(--vm)">· <strong>' + cpNum(m.q18)
-                + '</strong> com fornecedor impedido na coluna AN</span>'
+          ? ' <span style="color:var(--am)">· <strong>a base Q18 — Fornecedor impedido '
+            + 'não está carregada</strong>: ninguém foi barrado por ela, e a coluna AN '
+            + 'saiu em branco; suba-a no Montar base</span>'
+          : (m.q18Fora
+              ? ' <span style="color:var(--vm)">· <strong>' + cpNum(m.q18Fora)
+                + '</strong> item(ns) ficaram de fora por fornecedor impedido na Q18'
+                + '</span>'
               : ' <span style="color:var(--vd)">· nenhum fornecedor impedido na Q18</span>'))
       + (m.q18Pronta && m.semSap ? ' <span style="color:var(--am)">· ' + cpNum(m.semSap)
           + ' sem código SAP para confrontar</span>' : ''));
-    return { arquivo:nome, n:m.n, q18:m.q18, semSap:m.semSap, q18Pronta:m.q18Pronta };
+    return { arquivo:nome, n:m.n, q18:m.q18, q18Fora:m.q18Fora, semSap:m.semSap,
+             q18Pronta:m.q18Pronta };
   } catch (e) {
     alert('Não consegui exportar: ' + (e && e.message ? e.message : e));
     return null;
