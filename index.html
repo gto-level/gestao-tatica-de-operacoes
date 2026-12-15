@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '15/12 10:30';
+var GTO_BUILD = '15/12 11:15';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -32574,9 +32574,11 @@ var RPD_INEX = 'L07 L26 L30 L42 L49 L59 L60 XDL XUH'.split(' ');
 var RPD_FAST = ('T1I T1J T1K T1L T1M T1N T1O T1P T1Q T1R T1S T1T T1U T1V T1Y T1X T1W '
   + 'T1F T1B T15 T18 T1D T1G T1H T19 T17 T16 T14').split(' ');
 // grupo comprador → motivo da consulta
+// 15/12 — entrou o PUB, junto dos outros de grupo de entrada.
 var RPD_CONSULTAR = { 'XGL':'PATEC', 'L02':'PMM', 'L04':'Procureon',
   'MRO':'Grupo de entrada', 'DPV':'Grupo de entrada', 'XD3':'Grupo de entrada',
-  'XD4':'Grupo de entrada', 'XD5':'Grupo de entrada', 'XWG':'Grupo de entrada' };
+  'XD4':'Grupo de entrada', 'XD5':'Grupo de entrada', 'XWG':'Grupo de entrada',
+  'PUB':'Grupo de entrada' };
 
 var RPD_ST = { ap:'APROVADOS - GC LEVEL', apP:'APROVADOS - GC PETRO',
                pend:'pendente fornecedor', rej:'rejeitado Rodrigo' };
