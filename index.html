@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '15/12 17:30';
+var GTO_BUILD = '15/12 18:40';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -24705,22 +24705,16 @@ function rpgNaoSegue(chave){
   } catch (e) { return false; }
 }
 
-// as linhas do card: os aptos da aba de emissão MAIS os que ele
-// mesmo tirou do reap — estes continuam na grade porque é aqui que
-// ele desfaz, trocando o status de volta.
+// as linhas do card: os mesmos aptos da aba de emissão. Quem foi
+// marcado como "não seguirá por reap" SAI daqui na hora e passa a
+// viver na aba Reap não realizado — 15/12, André: "o item uma vez no
+// card Reap não realizado, ele não pode voltar."
 function rpgItens(){
   try {
     var a = rpdAnalisar();
     if (!a.ok) return [];
-    var ap = rpdLinhasDoFiltro(a, 'apto');
-    var mk = rpdLinhasDoFiltro(a, 'bloqueado').filter(function(l){
-      return l.bloqueio === 'marcado'; });
-    return ap.concat(mk);
+    return rpdLinhasDoFiltro(a, 'apto');
   } catch (e) { return []; }
-}
-function rpgMarcados(){
-  try { return rpgItens().filter(function(l){ return l.bloqueio === 'marcado'; }).length; }
-  catch (e) { return 0; }
 }
 
 // O status de uma linha, e de onde ele veio.
@@ -24747,6 +24741,13 @@ async function rpgSalvar(chave, campo, valor){
   o.em = new Date().toISOString(); o.por = cpQuem();
   o.lote = (_rpdReap && _rpdReap.lote) || o.lote || '';
   var ok = await rpgGravar();
+  // "não seguirá por reap" tira o item na hora: gravo a saída no
+  // histórico já, para ele aparecer em Reap não realizado mesmo sem
+  // ninguém abrir aquela aba
+  try {
+    if (campo === 'st' && typeof rphSincronizar === 'function')
+      await rphSincronizar();
+  } catch (e) { console.warn('rpgSalvar/hist:', e); }
   gpRender();
   gpRenderDetalhe();
   if (!ok) {
@@ -24757,7 +24758,6 @@ async function rpgSalvar(chave, campo, valor){
 }
 
 function rpgClassif(l){
-  if (l.bloqueio === 'marcado') return 'fora do reap · você tirou';
   return l.noPrazo ? 'apto · oportunidade no prazo' : 'apto';
 }
 
@@ -24766,8 +24766,7 @@ function rpgLinhas(){
     var r = rpgStatusDe(l);
     return { chave:l.chave, rc:l.rc, seq:l.seq, grupo:l.grupo,
              comprador:(_rpdDist.itens || {})[l.chave] || '',
-             classif:rpgClassif(l), st:r.st, fonte:r.fonte, obs:r.obs,
-             fora:(l.bloqueio === 'marcado') };
+             classif:rpgClassif(l), st:r.st, fonte:r.fonte, obs:r.obs };
   });
 }
 
@@ -25640,6 +25639,17 @@ async function rphSincronizar(gravar){
     if (l.bloqueio === 'q18' && o.q !== (l.q18 || 'Impedido')) {
       o.q = l.q18 || 'Impedido'; r.atualizados++;
     }
+    // A SAÍDA DO REAP, gravada com o upload em que aconteceu. Enquanto
+    // este upload for o que está valendo, o item não volta — nem se o
+    // motivo sumir. Upload novo com a RC dentro confere tudo de novo.
+    var _up = rpdUploadId();
+    if ((l.bloqueio === 'q18' || l.bloqueio === 'marcado') && !l.pedido) {
+      if (o.f !== l.bloqueio || String(o.fu || '') !== _up) {
+        o.f = l.bloqueio; o.fu = _up; o.fem = cpHojeISO();
+        o.flote = r.lote || o.flote || '';
+        r.atualizados++;
+      }
+    }
     // o pedido, quando a medição já conhece. Uma vez guardado, fica:
     // a medição de amanhã pode não trazer mais esse pedido.
     if (!o.p) {
@@ -25659,6 +25669,11 @@ async function rphSincronizar(gravar){
       var o = _rph.itens[k], cur = _ix[k];
       if (!o || !cur) return;
       if (o.q && cur.bloqueio !== 'q18') { delete o.q; r.atualizados++; }
+      // e a marca de saída: só sai quando o item passou por tudo de
+      // novo — enquanto a trava vale, cur.bloqueio é ela mesma
+      if (o.f && cur.bloqueio !== 'q18' && cur.bloqueio !== 'marcado') {
+        delete o.f; delete o.fu; delete o.fem; delete o.flote; r.atualizados++;
+      }
     });
   } catch (e) { console.warn('rphSincronizar/q18:', e); }
   r.total = Object.keys(_rph.itens).length;
@@ -25687,7 +25702,8 @@ function rphLinhas(){
     var linha = { chave:k, comprador:o.c || '', lote:o.l || '', rc:o.r || '',
                   item:o.i || '', grupo:o.g || '', pedido:o.p || '',
                   st:(g && g.st) || '', obs:(g && g.obs) || '', em:o.em || '',
-                  q18:o.q || '' };
+                  q18:o.q || '', fora:o.f || '', foraEm:o.fem || '',
+                  foraLote:o.flote || '' };
     if (linha.pedido) com.push(linha);
     else {
       // a Q18 manda: o item está barrado pela base, e o status é dela —
@@ -25894,14 +25910,19 @@ function rphRender(recado){
         + 'pedido — nada em aberto.</div>';
     } else {
       var nQ18 = ls.sem.filter(function(x){ return x.q18; }).length;
+      var nFora = ls.sem.filter(function(x){ return x.fora; }).length;
       h2 += '<div style="font-size:11px;color:var(--tx2);line-height:1.7;'
         + 'margin-bottom:.5rem">O <strong>status</strong> e o <strong>comentário</strong> '
         + 'já vêm preenchidos do card <strong>Reaproveitamento</strong> da Governança — '
         + 'é o mesmo dado, mudar aqui muda lá.'
         + (nQ18 ? ' <strong style="color:var(--vm)">' + cpNum(nQ18) + '</strong> '
             + 'item(ns) vieram direto da <strong>Q18 — fornecedor impedido</strong>: o '
-            + 'status é automático e não se escolhe, porque quem decide é a base. Se o '
-            + 'fornecedor sair da Q18, o item volta sozinho para os aptos.' : '')
+            + 'status é automático e não se escolhe, porque quem decide é a base.' : '')
+        + (nFora ? '<br><strong>' + cpNum(nFora) + '</strong> item(ns) estão '
+            + '<strong>fora do reap</strong> — saíram dos aptos e <strong>não voltam '
+            + 'sozinhos</strong>. Mudar o status ou o comentário aqui não traz o item de '
+            + 'volta: ele só é reconferido quando um <strong>upload novo da base</strong> '
+            + 'trouxer essa RC, e aí passa por todas as regras outra vez.' : '')
         + '</div>'
         + '<div style="overflow:auto;max-height:520px"><table class="tb"><thead><tr>'
         + '<th>Comprador</th><th>Lote</th><th>RC</th><th>Item</th><th>Status</th>'
@@ -25921,8 +25942,11 @@ function rphRender(recado){
               ? '<td><span style="font-size:11.5px;font-weight:700;color:var(--vm)">🚫 '
                 + cpEsc(RPG_Q18) + '</span>'
                 + '<div style="font-size:9.5px;color:var(--tx2)">automático pela base Q18'
-                + (x.q18 !== 'Impedido' ? ' · ' + cpEsc(x.q18) : '') + '</div></td>'
-              : '<td><select onchange="rphSalvar(\'' + k + '\',\'st\',this.value)"'
+                + (x.q18 !== 'Impedido' ? ' · ' + cpEsc(x.q18) : '')
+                + (x.foraEm ? ' · fora desde ' + cpEsc(cpDataBR(x.foraEm)) : '')
+                + '</div></td>'
+              : '<td' + (x.fora ? ' title="fora do reap — só volta em upload novo"' : '')
+                + '><select onchange="rphSalvar(\'' + k + '\',\'st\',this.value)"'
                 +   ' style="font-size:11.5px;padding:3px 6px;font-weight:600;'
                 +   'border:1.5px solid '
                 +   (x.st ? cor : 'var(--brd)') + ';border-radius:6px;color:' + cor + '">'
@@ -25931,7 +25955,11 @@ function rphRender(recado){
                       return '<option value="' + cpEsc(o) + '"'
                         + (x.st === o ? ' selected' : '') + '>' + cpEsc(o)
                         + '</option>'; }).join('')
-                + '</select></td>')
+                + '</select>'
+                + (x.fora ? '<div style="font-size:9.5px;color:var(--vm)">fora do reap'
+                    + (x.foraEm ? ' desde ' + cpEsc(cpDataBR(x.foraEm)) : '')
+                    + (x.foraLote ? ' · ' + cpEsc(x.foraLote) : '') + '</div>' : '')
+                + '</td>')
           + '<td><input value="' + cpEsc(x.obs || '') + '" placeholder="observação"'
           +   ' onchange="rphSalvar(\'' + k + '\',\'obs\',this.value)"'
           +   ' style="width:240px;font-size:11.5px;padding:4px 7px;border:1.5px solid '
@@ -26076,10 +26104,8 @@ function gpHtmlReap(){
   var semSt = l.filter(function(x){ return !x.st; }).length;
   var porSt = {};
   l.forEach(function(x){ if (x.st) porSt[x.st] = (porSt[x.st] || 0) + 1; });
-  var nFora = l.filter(function(x){ return x.fora; }).length;
   var h = '<div class="cd"><div class="cd-t" style="justify-content:space-between">'
-    + '<span>♻ Reaproveitamento — ' + cpNum(l.length - nFora) + ' item(ns) aptos'
-    +   (nFora ? ' · ' + cpNum(nFora) + ' fora do reap' : '')
+    + '<span>♻ Reaproveitamento — ' + cpNum(l.length) + ' item(ns) aptos'
     +   ((_rpdReap && _rpdReap.lote) ? ' · ' + cpEsc(_rpdReap.lote) : '') + '</span>'
     + '<span style="display:flex;gap:8px">'
     +   (l.length ? '<button class="btn btn-s" onclick="rpgCopiar()">📋 Copiar</button>'
@@ -26104,13 +26130,13 @@ function gpHtmlReap(){
     // 15/12 — este status é o único que mexe na lista de trabalho
     + '<div style="font-size:11px;color:var(--tx2);line-height:1.8;margin-bottom:.6rem;'
     +   'border-left:3px solid var(--vm);padding-left:.6rem">'
-    +   '<strong>não seguirá por reap</strong> tira o item dos aptos: ele sai da '
-    +   '<strong>distribuição</strong>, da <strong>planilha do modelo</strong> e de '
-    +   'qualquer extração que vá para a equipe, e passa a contar em '
-    +   '<em>Não seguem para Reap</em> como "marcado pelo comprador". Continua aqui na lista'
-    +   (nFora ? ' (' + cpNum(nFora) + ' hoje)' : '')
-    +   ' — para voltar, é só trocar o status. Os outros status são só etiqueta: o item '
-    +   'segue apto normalmente.'
+    +   '<strong>não seguirá por reap</strong> tira o item dos aptos na hora: ele sai '
+    +   'desta lista, da <strong>distribuição</strong>, da <strong>planilha do modelo</strong> '
+    +   'e de qualquer extração que vá para a equipe, e passa a viver na aba '
+    +   '<strong>Reaproveitamento · Histórico › Reap não realizado</strong> com este status. '
+    +   '<strong>Não tem volta por aqui:</strong> o item só é reconferido se um upload novo '
+    +   'da base trouxer essa RC. Os outros status são só etiqueta — o item segue apto '
+    +   'normalmente.'
     + '</div>';
   var ordem = Object.keys(porSt).sort(function(a, b){ return porSt[b] - porSt[a]; });
   if (ordem.length) {
@@ -26132,9 +26158,7 @@ function gpHtmlReap(){
       + '<td style="font-weight:600">' + cpEsc(x.rc) + '</td>'
       + '<td>' + cpEsc(x.seq) + '</td>'
       + '<td>' + cpEsc(x.grupo || '—') + '</td>'
-      + '<td style="font-size:10.5px'
-      +   (x.fora ? ';color:var(--vm);font-weight:600'
-                  : (x.classif !== 'apto' ? ';color:var(--am)' : '')) + '">'
+      + '<td style="font-size:10.5px' + (x.classif !== 'apto' ? ';color:var(--am)' : '') + '">'
       +   cpEsc(x.classif) + '</td>'
       + '<td><select onchange="rpgSalvar(\'' + k + '\',\'st\',this.value)"'
       +   ' style="font-size:11.5px;padding:3px 6px;font-weight:600;border:1.5px solid '
@@ -26282,14 +26306,12 @@ function gpRender(){
               // os dois números, para ninguém mais ter que descobrir.
               var ll = rpgLinhas();
               var sem = ll.filter(function(y){ return !y.st; }).length;
-              var mk = ll.filter(function(y){ return y.st === RPG_NAO_SEGUE; }).length;
               var falta = 0;
               try { falta = rpdAnalisar().emissao.falta; } catch (e) { falta = 0; }
               return '<div style="font-size:10px;color:var(--tx2);margin-top:4px">'
                 + (ll.length
                     ? cpNum(falta) + ' falta(m) emitir · '
                       + (sem ? cpNum(sem) + ' sem status' : 'todos com status')
-                      + (mk ? ' · ' + cpNum(mk) + ' fora do reap' : '')
                     : 'suba o lote em Controle de Pedidos') + '</div>';
             })()
           : '')
@@ -33044,6 +33066,16 @@ function rpdAnalisar(){
         && (l.catFinal === 'apto' || l.catFinal === 'consultar')
         && (typeof rpgNaoSegue === 'function') && rpgNaoSegue(l.chave))
       l.bloqueio = 'marcado';
+    // a trava: quem já está no Reap não realizado não volta sozinho
+    if (!l.bloqueio && !l.pedido
+        && (l.catFinal === 'apto' || l.catFinal === 'consultar')) {
+      var _fora = (typeof rphForaDe === 'function') ? rphForaDe(l.chave) : null;
+      if (_fora && RPD_BLOQ_NOME[_fora.f]) {
+        l.bloqueio = _fora.f;
+        l.foraFixo = true;
+        if (_fora.f === 'q18' && !l.q18) l.q18 = _fora.q || 'Impedido';
+      }
+    }
     if (l.bloqueio) l.catFinal = 'bloqueado';
     // ── A OP AINDA ABERTA SAI DA MÃO DA EQUIPE (15/12) ──────────
     // André: "tem como não colocar esses itens para o pessoal?"
@@ -33223,6 +33255,7 @@ async function rpdGuardar(){
     var linhas = _rpdReap.linhas.map(rpdEnxuto);
     r.linhas = linhas.length;
     var st = document.getElementById('rpd-aviso');
+    var _upEm = new Date().toISOString();
     var blocos = rpdBlocosJson(linhas);
     r.blocos = blocos.length;
     for (var i = 0; i < blocos.length; i += 5) {
@@ -33252,8 +33285,11 @@ async function rpdGuardar(){
       linhas:linhas.length, blocos:blocos.length,
       semStatus:_rpdReap.semStatus || 0, semChave:_rpdReap.semChave || 0,
       acomp:acomp, temDados:!!_rpdDados,
-      atualizadoEm:new Date().toISOString(), atualizadoPor:cpQuem()
+      atualizadoEm:_upEm, atualizadoPor:cpQuem()
     });
+    // a identidade do upload é a MESMA aqui e em quem buscar da nuvem:
+    // é ela que diz se um item que saiu do reap já foi reconferido
+    _rpdReap.lidoEm = _upEm;
     r.ok = true;
   } catch (e) {
     r.erro = String((e && (e.message || e.code)) || e);
@@ -33664,6 +33700,8 @@ async function rpdAbrir(){
   // e a Q18 do Montar base: é ela que barra o fornecedor impedido
   try {
     if (typeof q18pCarregar === 'function' && !rpdQ18Pronta()) await q18pCarregar();
+    if (typeof rphCarregar === 'function' && !(_rph && _rph.carregado))
+      await rphCarregar();
   } catch (e) { console.warn('rpdAbrir/q18:', e); }
   // sem base na sessão, busca a que está guardada — é o que faz a aba
   // abrir pronta em qualquer máquina
@@ -34189,8 +34227,12 @@ async function rpeAbrir(){
       await rjCarregarPedIx();
       if (typeof gpPedidoIxLimpar === 'function') gpPedidoIxLimpar();
     }
-    // e a Q18 do Montar base, que alimenta a coluna AN do modelo
+    // e a Q18 do Montar base, que é quem barra o fornecedor impedido
     if (typeof q18pCarregar === 'function' && !rpdQ18Pronta()) await q18pCarregar();
+    // o histórico: é lá que fica gravado quem já saiu do reap
+    if (typeof rphCarregar === 'function' && !(_rph && _rph.carregado))
+      await rphCarregar();
+    if (typeof rphSincronizar === 'function') await rphSincronizar();
   } catch (e) { console.warn('rpeAbrir:', e); }
   rpeRender();
 }
@@ -34318,9 +34360,12 @@ function rpeRender(recado){
           + 'sessão, então nenhum fornecedor está sendo barrado por ela</strong>; '
           + 'suba-a no Montar base.')
     +   (a.bloq.marcado ? ' Além delas, <strong>' + cpNum(a.bloq.marcado) + '</strong> '
-        + 'item(ns) com o status <strong>não seguirá por reap</strong> no card '
-        + 'Reaproveitamento da Governança: você mesmo tirou, e para trazer de volta é '
-        + 'só trocar o status lá.' : '')
+        + 'item(ns) com o status <strong>não seguirá por reap</strong>, marcados por você '
+        + 'no card Reaproveitamento da Governança.' : '')
+    +   ' Tudo que sai por <strong>Q18</strong> ou por <strong>marcação sua</strong> vai '
+    +   'para a aba <strong>Reaproveitamento · Histórico › Reap não realizado</strong> e '
+    +   '<strong>não volta sozinho</strong>: só é reconferido quando um upload novo da '
+    +   'base trouxer a RC de novo.'
     +   (a.noPrazo ? ' <strong style="color:var(--am)">Oportunidade no prazo</strong> é a '
         + 'data de encerramento da OP hoje ou depois (coluna R): são <strong>'
         + cpNum(a.noPrazo) + '</strong>, e eles <strong>não vão para a equipe</strong> — '
@@ -34643,6 +34688,31 @@ function rpdQ18De(sap){
     return i.j || 'Impedido';
   } catch (e) { return ''; }
 }
+// ══ UMA VEZ FORA, SÓ VOLTA EM UPLOAD NOVO (15/12) ══════════════
+//
+// André: "o item uma vez no card Reap não realizado, ele não pode
+// voltar; a única forma dele voltar é se no novo upload a RC estiver
+// relacionada, aí ele precisa verificar tudo novamente."
+//
+// Então a saída fica GRAVADA no histórico junto com a identidade do
+// upload que estava carregado na hora (o mesmo id na nuvem e em
+// qualquer máquina). Enquanto esse upload for o que está valendo, o
+// item continua fora, mesmo que o motivo tenha sumido — o fornecedor
+// saiu da Q18, o comprador trocou o status. Quando um upload NOVO
+// trouxer a RC, a marca é ignorada e tudo é conferido de novo.
+function rpdUploadId(){
+  try { return String((_rpdReap && _rpdReap.lidoEm) || ''); } catch (e) { return ''; }
+}
+function rphForaDe(chave){
+  try {
+    var o = (_rph && _rph.itens || {})[chave];
+    if (!o || !o.f) return null;
+    var up = rpdUploadId();
+    if (!up || !o.fu || String(o.fu) !== up) return null;   // upload novo: confere tudo
+    return o;
+  } catch (e) { return null; }
+}
+
 function rpdQ18Pronta(){
   return !!Object.keys((_q18Ped && _q18Ped.ids) || {}).length;
 }
