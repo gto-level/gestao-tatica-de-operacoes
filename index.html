@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '15/12 12:20';
+var GTO_BUILD = '15/12 14:40';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -24647,8 +24647,10 @@ function gpItens(){
 // guardados POR RC+ITEM, não por lote: quando o lote 70 chegar, um
 // item que já foi marcado "não seguirá por reap" aparece marcado.
 var RPG_DOC = 'reap_gov_status';
+// 15/12 — este status não é só etiqueta: ele TIRA o item dos aptos.
+var RPG_NAO_SEGUE = 'não seguirá por reap';
 var RPG_STATUS = ['pedido salvo', 'pedido memorizado', 'oportunidade no prazo',
-  'não seguirá por reap', 'pendente', 'pendente PMM', 'pendente urgente',
+  RPG_NAO_SEGUE, 'pendente', 'pendente PMM', 'pendente urgente',
   'ag. direcionamento'];
 // os dois que a medição preenche sozinha, e por isso não se perdem
 var RPG_DA_MEDICAO = { emitido:'pedido salvo', memorizado:'pedido memorizado' };
@@ -24682,13 +24684,37 @@ async function rpgGravar(){
   }
 }
 
-// as linhas do card: os mesmos aptos da aba de emissão
+// ── "NÃO SEGUIRÁ POR REAP" TIRA O ITEM DOS APTOS (15/12) ─────────
+// André: "quero que faça este ajuste." Quando o comprador marca este
+// status, o item sai dos aptos — não entra na distribuição, nem na
+// planilha do modelo, nem no script — e passa a contar no card
+// "Não seguem para Reap" com o motivo "marcado pelo comprador".
+// Nada é apagado: basta trocar o status de volta para ele voltar.
+// A marcação é SÓ a do comprador; o que a medição diz (pedido salvo,
+// memorizado) não tira item nenhum por aqui.
+function rpgNaoSegue(chave){
+  try {
+    var g = (_rpg.itens || {})[chave];
+    return !!(g && String(g.st || '').trim() === RPG_NAO_SEGUE);
+  } catch (e) { return false; }
+}
+
+// as linhas do card: os aptos da aba de emissão MAIS os que ele
+// mesmo tirou do reap — estes continuam na grade porque é aqui que
+// ele desfaz, trocando o status de volta.
 function rpgItens(){
   try {
     var a = rpdAnalisar();
     if (!a.ok) return [];
-    return rpdLinhasDoFiltro(a, 'apto');
+    var ap = rpdLinhasDoFiltro(a, 'apto');
+    var mk = rpdLinhasDoFiltro(a, 'bloqueado').filter(function(l){
+      return l.bloqueio === 'marcado'; });
+    return ap.concat(mk);
   } catch (e) { return []; }
+}
+function rpgMarcados(){
+  try { return rpgItens().filter(function(l){ return l.bloqueio === 'marcado'; }).length; }
+  catch (e) { return 0; }
 }
 
 // O status de uma linha, e de onde ele veio.
@@ -24725,6 +24751,7 @@ async function rpgSalvar(chave, campo, valor){
 }
 
 function rpgClassif(l){
+  if (l.bloqueio === 'marcado') return 'fora do reap · você tirou';
   return l.noPrazo ? 'apto · oportunidade no prazo' : 'apto';
 }
 
@@ -24733,7 +24760,8 @@ function rpgLinhas(){
     var r = rpgStatusDe(l);
     return { chave:l.chave, rc:l.rc, seq:l.seq, grupo:l.grupo,
              comprador:(_rpdDist.itens || {})[l.chave] || '',
-             classif:rpgClassif(l), st:r.st, fonte:r.fonte, obs:r.obs };
+             classif:rpgClassif(l), st:r.st, fonte:r.fonte, obs:r.obs,
+             fora:(l.bloqueio === 'marcado') };
   });
 }
 
@@ -25578,7 +25606,15 @@ async function rphSincronizar(gravar){
   var r = { novos:0, pedidos:0, atualizados:0, total:0, ok:true, lote:'' };
   if (!_rph.carregado) await rphCarregar();
   var aptos = [];
-  try { aptos = rpdLinhasDoFiltro(rpdAnalisar(), 'apto'); } catch (e) { aptos = []; }
+  // os aptos e também os que ele tirou do reap pelo status (15/12):
+  // esses continuam valendo histórico — é o que a aba "Reap não
+  // realizado" mostra, com o status e o comentário dele
+  try {
+    var _a = rpdAnalisar();
+    aptos = rpdLinhasDoFiltro(_a, 'apto').concat(
+      rpdLinhasDoFiltro(_a, 'bloqueado').filter(function(l){
+        return l.bloqueio === 'marcado'; }));
+  } catch (e) { aptos = []; }
   r.lote = (_rpdReap && _rpdReap.lote) || '';
   aptos.forEach(function(l){
     var o = _rph.itens[l.chave];
@@ -25996,8 +26032,10 @@ function gpHtmlReap(){
   var semSt = l.filter(function(x){ return !x.st; }).length;
   var porSt = {};
   l.forEach(function(x){ if (x.st) porSt[x.st] = (porSt[x.st] || 0) + 1; });
+  var nFora = l.filter(function(x){ return x.fora; }).length;
   var h = '<div class="cd"><div class="cd-t" style="justify-content:space-between">'
-    + '<span>♻ Reaproveitamento — ' + cpNum(l.length) + ' item(ns) aptos'
+    + '<span>♻ Reaproveitamento — ' + cpNum(l.length - nFora) + ' item(ns) aptos'
+    +   (nFora ? ' · ' + cpNum(nFora) + ' fora do reap' : '')
     +   ((_rpdReap && _rpdReap.lote) ? ' · ' + cpEsc(_rpdReap.lote) : '') + '</span>'
     + '<span style="display:flex;gap:8px">'
     +   (l.length ? '<button class="btn btn-s" onclick="rpgCopiar()">📋 Copiar</button>'
@@ -26018,6 +26056,17 @@ function gpHtmlReap(){
     + 'encerramento da OP — os dois entram sozinhos.'
     + (semSt ? ' <strong style="color:var(--am)">' + cpNum(semSt) + '</strong> ainda sem status.'
              : ' <strong style="color:var(--vd)">Todos com status.</strong>')
+    + '</div>'
+    // 15/12 — este status é o único que mexe na lista de trabalho
+    + '<div style="font-size:11px;color:var(--tx2);line-height:1.8;margin-bottom:.6rem;'
+    +   'border-left:3px solid var(--vm);padding-left:.6rem">'
+    +   '<strong>não seguirá por reap</strong> tira o item dos aptos: ele sai da '
+    +   '<strong>distribuição</strong>, da <strong>planilha do modelo</strong> e de '
+    +   'qualquer extração que vá para a equipe, e passa a contar em '
+    +   '<em>Não seguem para Reap</em> como "marcado pelo comprador". Continua aqui na lista'
+    +   (nFora ? ' (' + cpNum(nFora) + ' hoje)' : '')
+    +   ' — para voltar, é só trocar o status. Os outros status são só etiqueta: o item '
+    +   'segue apto normalmente.'
     + '</div>';
   var ordem = Object.keys(porSt).sort(function(a, b){ return porSt[b] - porSt[a]; });
   if (ordem.length) {
@@ -26039,7 +26088,9 @@ function gpHtmlReap(){
       + '<td style="font-weight:600">' + cpEsc(x.rc) + '</td>'
       + '<td>' + cpEsc(x.seq) + '</td>'
       + '<td>' + cpEsc(x.grupo || '—') + '</td>'
-      + '<td style="font-size:10.5px' + (x.classif !== 'apto' ? ';color:var(--am)' : '') + '">'
+      + '<td style="font-size:10.5px'
+      +   (x.fora ? ';color:var(--vm);font-weight:600'
+                  : (x.classif !== 'apto' ? ';color:var(--am)' : '')) + '">'
       +   cpEsc(x.classif) + '</td>'
       + '<td><select onchange="rpgSalvar(\'' + k + '\',\'st\',this.value)"'
       +   ' style="font-size:11.5px;padding:3px 6px;font-weight:600;border:1.5px solid '
@@ -26187,12 +26238,14 @@ function gpRender(){
               // os dois números, para ninguém mais ter que descobrir.
               var ll = rpgLinhas();
               var sem = ll.filter(function(y){ return !y.st; }).length;
+              var mk = ll.filter(function(y){ return y.st === RPG_NAO_SEGUE; }).length;
               var falta = 0;
               try { falta = rpdAnalisar().emissao.falta; } catch (e) { falta = 0; }
               return '<div style="font-size:10px;color:var(--tx2);margin-top:4px">'
                 + (ll.length
                     ? cpNum(falta) + ' falta(m) emitir · '
                       + (sem ? cpNum(sem) + ' sem status' : 'todos com status')
+                      + (mk ? ' · ' + cpNum(mk) + ' fora do reap' : '')
                     : 'suba o lote em Controle de Pedidos') + '</div>';
             })()
           : '')
@@ -32850,7 +32903,9 @@ function rpdBloqueio(d){
 var RPD_BLOQ_NOME = {
   pedido:    'já tem pedido',
   eliminado: 'item eliminado',
-  concluida: 'RC concluída'
+  concluida: 'RC concluída',
+  // 15/12 — não vem da planilha: foi o comprador quem marcou
+  marcado:   'marcado pelo comprador'
 };
 
 // A oportunidade ainda aberta: a data de encerramento é hoje ou
@@ -32868,7 +32923,7 @@ function rpdAnalisar(){
   var o = { ok:!!(base && base.linhas.length), total:0,
             por:{}, cat:{ apto:0, naoapto:0, consultar:0, bloqueado:0, noprazo:0 },
             catItens:{ apto:0, naoapto:0, consultar:0, bloqueado:0, noprazo:0 },
-            bloq:{ pedido:0, eliminado:0, concluida:0 }, noPrazo:0,
+            bloq:{ pedido:0, eliminado:0, concluida:0, marcado:0 }, noPrazo:0,
             mudou:0, mudouPetroLevel:0, mudouPara:{},
             // ── O PEDIDO DE CADA APTO (10/12) ──────────────────────
             // André: "dentro dos aptos a seguir para Reap vamos
@@ -32917,6 +32972,17 @@ function rpdAnalisar(){
     l.bloqueio = (l.catFinal === 'apto' || l.catFinal === 'consultar')
       ? rpdBloqueio(d) : '';
     l.noPrazo = rpdNoPrazo(d ? d.enc : '');
+    // o pedido sai da medição do Controle de Pedidos, pela chave RC+item
+    l.pedido = _rpdPedido(l.rc, l.seq);
+    l.pedStatus = l.pedido ? _rpdPedStatus(l.rc, l.seq) : '';
+    // ── O COMPRADOR TIROU O ITEM DO REAP (15/12) ────────────────
+    // Status "não seguirá por reap" no card da Governança: sai dos
+    // aptos com o motivo "marcado pelo comprador". Se o item já tem
+    // pedido, o pedido manda — a marcação não esconde um pedido feito.
+    if (!l.bloqueio && !l.pedido
+        && (l.catFinal === 'apto' || l.catFinal === 'consultar')
+        && (typeof rpgNaoSegue === 'function') && rpgNaoSegue(l.chave))
+      l.bloqueio = 'marcado';
     if (l.bloqueio) l.catFinal = 'bloqueado';
     // ── A OP AINDA ABERTA SAI DA MÃO DA EQUIPE (15/12) ──────────
     // André: "tem como não colocar esses itens para o pessoal?"
@@ -32926,9 +32992,6 @@ function rpdAnalisar(){
     // modelo, nem no script. Quando a OP fechar, a data vira passado e
     // ele volta sozinho para os aptos — nada é apagado.
     else if (l.catFinal === 'apto' && l.noPrazo) l.catFinal = 'noprazo';
-    // o pedido sai da medição do Controle de Pedidos, pela chave RC+item
-    l.pedido = _rpdPedido(l.rc, l.seq);
-    l.pedStatus = l.pedido ? _rpdPedStatus(l.rc, l.seq) : '';
     o.total++;
     o.por[l.status] = (o.por[l.status] || 0) + 1;
     if (l.mudouGrupo && !_vistosMud[l.chave]) {
@@ -34153,12 +34216,14 @@ function rpeRender(recado){
     + card('OPORTUNIDADE NO PRAZO', cpNum(a.cat.noprazo),
         'aguardando fechar a OP', a.cat.noprazo ? 'var(--am)' : 'var(--vd)', 'noprazo')
     + card('NÃO SEGUEM PARA REAP', cpNum(a.cat.bloqueado),
-        (a.bloq.pedido ? cpNum(a.bloq.pedido) + ' com pedido' : '')
-        + (a.bloq.eliminado ? (a.bloq.pedido ? ' · ' : '') + cpNum(a.bloq.eliminado)
-            + ' eliminados' : '')
-        + (a.bloq.concluida ? ((a.bloq.pedido || a.bloq.eliminado) ? ' · ' : '')
-            + cpNum(a.bloq.concluida) + ' RC concluída' : '')
-        || 'regras K, L e M',
+        (function(){
+          var ps = [];
+          if (a.bloq.pedido)    ps.push(cpNum(a.bloq.pedido) + ' com pedido');
+          if (a.bloq.eliminado) ps.push(cpNum(a.bloq.eliminado) + ' eliminados');
+          if (a.bloq.concluida) ps.push(cpNum(a.bloq.concluida) + ' RC concluída');
+          if (a.bloq.marcado)   ps.push(cpNum(a.bloq.marcado) + ' marcados');
+          return ps.join(' · ') || 'regras K, L e M';
+        })(),
         a.cat.bloqueado ? 'var(--vm)' : 'var(--vd)', 'bloqueado')
     + card('ITENS A CONSULTAR', cpNum(a.cat.consultar),
         a.semAcomp ? cpNum(a.semAcomp) + ' sem resposta ainda' : 'todos respondidos',
@@ -34172,6 +34237,10 @@ function rpeRender(recado){
     +   'pela chave RC+item na DADOS REAP: <strong>K</strong> (status do processo 2, 3, 5 '
     +   'ou 8 — o pedido já existe), <strong>L</strong> (item eliminado) e <strong>M</strong> '
     +   '(RC concluída). Cada uma sozinha já tira o item.'
+    +   (a.bloq.marcado ? ' Além delas, <strong>' + cpNum(a.bloq.marcado) + '</strong> '
+        + 'item(ns) com o status <strong>não seguirá por reap</strong> no card '
+        + 'Reaproveitamento da Governança: você mesmo tirou, e para trazer de volta é '
+        + 'só trocar o status lá.' : '')
     +   (a.noPrazo ? ' <strong style="color:var(--am)">Oportunidade no prazo</strong> é a '
         + 'data de encerramento da OP hoje ou depois (coluna R): são <strong>'
         + cpNum(a.noPrazo) + '</strong>, e eles <strong>não vão para a equipe</strong> — '
