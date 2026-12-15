@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '14/12 18:10';
+var GTO_BUILD = '15/12 10:30';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -33817,28 +33817,108 @@ function rpdDistEquipe(){
 
 // Reparte os aptos em partes iguais. Só mexe em quem ainda não tem
 // dono: o que já foi ajustado na mão fica como está.
+// ══ A DISTRIBUIÇÃO AGRUPA POR FORNECEDOR (15/12) ═══════════════
+//
+// André: "na hora de fazer a distribuição, preciso que você agrupe os
+// itens por fornecedor. Exemplo: precisamos emitir 5 pedidos distintos
+// para a Emerson, ou seja, 5 RCs diferentes com o mesmo fornecedor
+// ganhador; para ter agilidade na hora da emissão, preciso que essas
+// RCs caiam com o mesmo comprador."
+//
+// Então a unidade da repartição deixa de ser a RC e passa a ser o
+// FORNECEDOR. O fornecedor é reconhecido pelo CNPJ quando existe (dois
+// cadastros com o nome escrito diferente continuam sendo o mesmo) e,
+// na falta dele, pelo nome limpo de acento, pontuação e sufixo de
+// razão social.
+//
+// Para o bolo continuar parelho, os grupos entram do MAIOR para o
+// menor e cada um vai para quem tem menos itens no momento — é o jeito
+// clássico de empacotar sem deixar ninguém com o dobro do outro.
+// Item sem fornecedor não vira grupo: é repartido um a um, como antes.
+function rpdFornChave(l){
+  var cnpj = String((l && l.cnpj) || '').replace(/[^0-9]/g, '');
+  if (cnpj.length >= 8) return 'C' + cnpj;
+  var nm = String((l && l.forn) || '').toUpperCase()
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/\b(LTDA|S\/?A|SA|ME|EPP|EIRELI|COMERCIO|COMERCIAL|INDUSTRIA|E|DE|DO|DA)\b/g, ' ')
+    .replace(/[^A-Z0-9]/g, '');
+  return nm ? 'N' + nm : '';
+}
+
 function rpdDistRepartir(refazer){
   var a = rpdAnalisar();
   var aptos = rpdLinhasDoFiltro(a, 'apto');
   var eq = rpdDistEquipe();
   if (!eq.length) return { ok:false, erro:'nenhum comprador na equipe da Distribuição do MAPA' };
-  var conta = {};
+  var conta = {}, donoDoForn = {};
   eq.forEach(function(n){ conta[n] = 0; });
   if (!refazer) {
     aptos.forEach(function(x){
       var d = _rpdDist.itens[x.chave];
-      if (d && conta[d] !== undefined) conta[d]++;
+      if (d && conta[d] !== undefined) {
+        conta[d]++;
+        // o fornecedor que já está com alguém continua com ele: é a
+        // promessa toda do agrupamento
+        var f = rpdFornChave(x);
+        if (f && !donoDoForn[f]) donoDoForn[f] = d;
+      }
     });
   }
-  var n = 0;
+  // os que ainda não têm dono, agrupados por fornecedor
+  var grupos = {}, soltos = [];
   aptos.forEach(function(x){
     if (!refazer && _rpdDist.itens[x.chave]) return;
-    // o próximo é sempre quem tem menos
+    var f = rpdFornChave(x);
+    if (!f) { soltos.push(x); return; }
+    (grupos[f] = grupos[f] || { f:f, forn:x.forn || '', itens:[] }).itens.push(x);
+  });
+  var menos = function(){
     var alvo = eq[0];
     eq.forEach(function(p){ if (conta[p] < conta[alvo]) alvo = p; });
+    return alvo;
+  };
+  var n = 0, nGrupos = 0, nJunto = 0;
+  Object.keys(grupos).map(function(k){ return grupos[k]; })
+    .sort(function(x, y){
+      return y.itens.length - x.itens.length
+          || String(x.forn).localeCompare(String(y.forn)); })
+    .forEach(function(g){
+      // se o fornecedor já está com alguém, vai para o mesmo comprador
+      var alvo = donoDoForn[g.f] && conta[donoDoForn[g.f]] !== undefined
+        ? donoDoForn[g.f] : menos();
+      donoDoForn[g.f] = alvo;
+      nGrupos++;
+      if (g.itens.length > 1) nJunto += g.itens.length;
+      g.itens.forEach(function(x){
+        _rpdDist.itens[x.chave] = alvo; conta[alvo]++; n++; });
+    });
+  soltos.forEach(function(x){
+    var alvo = menos();
     _rpdDist.itens[x.chave] = alvo; conta[alvo]++; n++;
   });
-  return { ok:true, n:n, conta:conta, total:aptos.length };
+  return { ok:true, n:n, conta:conta, total:aptos.length,
+           grupos:nGrupos, juntos:nJunto, soltos:soltos.length };
+}
+
+// Quantos fornecedores ficaram partidos entre compradores — depois de
+// um ajuste na mão isso pode acontecer, e é melhor dizer do que deixar
+// o André descobrir na hora de emitir.
+function rpdFornPartidos(){
+  var a = rpdAnalisar();
+  var aptos = rpdLinhasDoFiltro(a, 'apto');
+  var por = {};
+  aptos.forEach(function(x){
+    var f = rpdFornChave(x); if (!f) return;
+    var d = (_rpdDist.itens || {})[x.chave]; if (!d) return;
+    var o = por[f] || (por[f] = { forn:x.forn || '', donos:{}, n:0 });
+    o.donos[d] = (o.donos[d] || 0) + 1; o.n++;
+  });
+  var out = [];
+  Object.keys(por).forEach(function(f){
+    var o = por[f];
+    if (Object.keys(o.donos).length > 1) out.push({ forn:o.forn, n:o.n, donos:o.donos });
+  });
+  return out.sort(function(x, y){ return y.n - x.n; });
 }
 
 // troca o grupo que vale e redesenha as duas abas
@@ -33861,7 +33941,13 @@ async function rpdDistribuir(refazer){
   var ok = await rpdDistGravar();
   rpeRender(ok
     ? '<span style="color:var(--vd)">✓ ' + cpNum(r.n) + ' item(ns) distribuídos entre '
-      + cpNum(Object.keys(r.conta).length) + ' comprador(es).</span>'
+      + cpNum(Object.keys(r.conta).length) + ' comprador(es)'
+      + (r.grupos ? ', agrupados em ' + cpNum(r.grupos) + ' fornecedor(es)'
+          + (r.juntos ? ' — ' + cpNum(r.juntos) + ' RC(s) caíram juntas por serem do mesmo '
+              + 'fornecedor' : '') : '')
+      + (r.soltos ? ' · ' + cpNum(r.soltos) + ' sem fornecedor na planilha, repartidos um a '
+          + 'um' : '')
+      + '.</span>'
     : '<span style="color:var(--vm)">✗ distribuí na tela, mas não consegui gravar.</span>');
   return r;
 }
@@ -34143,7 +34229,25 @@ function rpeRenderDist(a){
     +   'A equipe é a mesma cadastrada na <strong>Distribuição do MAPA</strong>, repartida em '
     +   'partes iguais. Use <strong>−</strong> e <strong>+</strong> para ajustar; o nome vai '
     +   'para a <strong>coluna E</strong> da planilha do modelo.'
-    + '</div>';
+    +   '<br>A repartição é <strong>por fornecedor</strong>: todas as RCs do mesmo '
+    +   'fornecedor ganhador caem com o mesmo comprador, para a emissão sair de uma vez. '
+    +   'Os grupos entram do maior para o menor, e cada um vai para quem está com menos.'
+    + '</div>'
+    // quando um fornecedor ficou partido entre compradores (quase
+    // sempre por causa de um ajuste na mão), é melhor dizer
+    + (function(){
+        var p = [];
+        try { p = rpdFornPartidos(); } catch (e) { p = []; }
+        if (!p.length) return '';
+        return '<div style="font-size:11.5px;color:var(--am);margin-bottom:.6rem">⚠ '
+          + '<strong>' + cpNum(p.length) + '</strong> fornecedor(es) estão divididos entre '
+          + 'compradores: '
+          + cpEsc(p.slice(0, 4).map(function(x){
+              return (x.forn || '(sem nome)') + ' (' + Object.keys(x.donos).length
+                + ' compradores, ' + x.n + ' RCs)'; }).join(' · '))
+          + (p.length > 4 ? ' e mais ' + cpNum(p.length - 4) : '')
+          + '. <strong>↻ Refazer do zero</strong> junta tudo de novo.</div>';
+      })();
   if (!eq.length) {
     h += '<div class="al al-a" style="font-size:12px">⚠ Nenhum comprador cadastrado na '
       + 'Distribuição do MAPA — cadastre a equipe lá e volte aqui.</div></div>';
