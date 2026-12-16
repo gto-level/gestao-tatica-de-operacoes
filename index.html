@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '16/12 17:10';
+var GTO_BUILD = '16/12 18:30';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -25807,6 +25807,25 @@ function _prcAbaNome(n, usados){
   return t;
 }
 
+// A aba com o relatório inteiro dos itens distribuídos.
+function _prcRelatorioWs(linhas){
+  var cab = ['COMPRADOR'].concat(PRC_CAMPOS.map(function(c){ return c[2][0]; }))
+    .concat(['PEDIDO', 'STATUS DO PEDIDO', 'Q18']);
+  var aoa = [cab];
+  linhas.forEach(function(x){
+    aoa.push([prcDonoDe(x) || '']
+      .concat(PRC_CAMPOS.map(function(c){ return x[c[0]] || ''; }))
+      .concat([prcPedidoDe(x), prcPedStatusDe(x), prcQ18De(x)]));
+  });
+  var ws = XLSX.utils.aoa_to_sheet(aoa);
+  ws['!cols'] = cab.map(function(t, i){
+    return { wch: i === 0 ? 16 : (t === 'TEXTO_BREVE' || t === 'DESCRICAO_ITEM_FORNECEDOR'
+      ? 44 : (t === 'NOME_FORNECEDOR' ? 34 : 16)) }; });
+  ws['!autofilter'] = { ref: XLSX.utils.encode_range({
+    s:{ r:0, c:0 }, e:{ r:Math.max(1, aoa.length) - 1, c:cab.length - 1 } }) };
+  return ws;
+}
+
 function prcPlanilhaEquipe(){
   try {
     var l = prcDistAptos();
@@ -25825,6 +25844,13 @@ function prcPlanilhaEquipe(){
     });
     var wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, _prcEquipeWs(ord), 'GERAL');
+    // 16/12 — André: "quando for fazer a distribuição preciso colocar a
+    // planilha completa do relatório do Procureon para a equipe, então
+    // vamos precisar add mais uma aba com esta informação." É o
+    // relatório como veio (as 36 colunas A..AJ), com o COMPRADOR na
+    // frente e, no fim, o que nasceu no dash: pedido, status do pedido
+    // e Q18 — só dos itens que estão indo para a equipe.
+    XLSX.utils.book_append_sheet(wb, _prcRelatorioWs(ord), 'RELATÓRIO COMPLETO');
     // uma aba por comprador, na ordem da equipe
     var por = {}, semDono = [];
     ord.forEach(function(x){
@@ -25843,7 +25869,8 @@ function prcPlanilhaEquipe(){
     var nome = 'Procureon_equipe_' + cpHojeISO().replace(/-/g, '') + '.xlsx';
     XLSX.writeFile(wb, nome, { compression:true });
     prcRender('<span style="color:var(--vd)">✓ ' + cpEsc(nome) + ' — ' + cpNum(ord.length)
-      + ' item(ns) a emitir, em ' + cpNum(wb.SheetNames.length - 1) + ' aba(s) de comprador'
+      + ' item(ns) a emitir, em ' + cpNum(wb.SheetNames.length - 2) + ' aba(s) de comprador'
+      + ', mais a aba GERAL e a do relatório completo'
       + (semDono.length ? ' <span style="color:var(--am)">· ' + cpNum(semDono.length)
           + ' sem comprador foram para a aba SEM DONO — distribua antes de mandar</span>'
           : '') + '.</span>');
@@ -25881,8 +25908,10 @@ function prcRenderDist(){
     +   'caem com o mesmo comprador, para a emissão sair de uma vez.'
     +   '<br><strong>👥 Planilha da equipe</strong> é o que você manda para eles: o mesmo '
     +   'modelo do script com a coluna <strong>COMPRADOR</strong> na frente, uma aba '
-    +   '<strong>GERAL</strong> e uma aba para cada comprador. O <strong>📜</strong> de '
-    +   'cada card baixa só o script daquela pessoa, nas 12 colunas do modelo.'
+    +   '<strong>GERAL</strong>, uma aba <strong>RELATÓRIO COMPLETO</strong> com as 36 '
+    +   'colunas do relatório do Procureon desses mesmos itens, e uma aba para cada '
+    +   'comprador. O <strong>📜</strong> de cada card baixa só o script daquela pessoa, '
+    +   'nas 12 colunas do modelo.'
     + '</div>'
     + (function(){
         var p = [];
