@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '16/12 11:20';
+var GTO_BUILD = '16/12 13:05';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -34749,11 +34749,21 @@ function rpeRender(recado){
           if (px !== py) return px - py;
           return String(x.rc).localeCompare(String(y.rc));
         });
+        // 16/12 — "esses itens estão somando nos 28?" Os eliminados
+        // TÊM número de pedido na coluna, mas o pedido foi cancelado:
+        // eles contam no falta emitir. Só emitido e memorizado saem.
         nota = 'Os <strong>' + cpNum(l.length) + '</strong> aptos, com quem ainda falta '
-          + 'emitir na frente — <strong>' + cpNum(a.emissao.falta) + '</strong> sem pedido, '
-          + '<strong>' + cpNum(a.emissao.emitidos) + '</strong> emitido(s) e <strong>'
+          + 'emitir na frente — <strong>' + cpNum(a.emissao.falta) + '</strong> a emitir'
+          + (a.emissao.eliminados ? ' (sendo <strong>' + cpNum(a.emissao.eliminados)
+              + '</strong> com pedido <strong>eliminado</strong>, que precisa ser feito de '
+              + 'novo)' : '')
+          + ', <strong>' + cpNum(a.emissao.emitidos) + '</strong> emitido(s) e <strong>'
           + cpNum(a.emissao.memorizados) + '</strong> memorizado(s), pela medição do '
-          + 'Controle de Pedidos.';
+          + 'Controle de Pedidos. <strong>Emitido</strong> e <strong>memorizado</strong> '
+          + 'são os únicos que saem da conta do card: '
+          + cpNum(l.length) + ' − ' + cpNum(a.emissao.emitidos) + ' − '
+          + cpNum(a.emissao.memorizados) + ' = <strong>' + cpNum(a.emissao.falta)
+          + '</strong>.';
       }
       lista.innerHTML = _rpdListaHtml(cfg ? cfg.nome : '', l, 'rpeFiltrar', 'rpeCopiarLista',
         nota);
