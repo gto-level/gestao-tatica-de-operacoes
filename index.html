@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '15/12 18:40';
+var GTO_BUILD = '16/12 11:20';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -3864,6 +3864,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--azm);box
             </div>
           </div>
           <div id="prc-cards"></div>
+          <div id="prc-dist"></div>
           <div id="prc-lista"></div>
         </div><!-- /cp-sub-prc -->
 
@@ -24892,6 +24893,11 @@ function prcTemObs(v){ return prcTxt(v) !== ''; }
 var PRC_CARDS = [
   { k:'apto',   nome:'APTO',                    cor:'var(--vd)',
     sub:'idêntico SIM, sem comentário' },
+  // 16/12 — o fornecedor impedido sai do apto e tem card próprio, do
+  // mesmo jeito que no reaproveitamento. André: "lembrando que este
+  // card também precisa ter a análise da Q18."
+  { k:'q18',    nome:'FORNECEDOR IMPEDIDO · Q18', cor:'var(--vm)',
+    sub:'ID SAP na Q18 — não emitir' },
   { k:'idsim',  nome:'VERIFICAR ID · SIM',      cor:'var(--am)',
     sub:'idêntico SIM, com comentário' },
   { k:'idnao',  nome:'VERIFICAR ID · NÃO',      cor:'var(--vm)',
@@ -24935,9 +24941,17 @@ function prcSitFinal(l){
   var base = prcSituacao(l);
   if (!base.k) return base;
   var c = prcConcDe(l);
-  if (c === 'apto' && (base.k === 'idsim' || base.k === 'idnao'))
-    return { k:'apto', fora:'', veioDe:base.k };
-  return { k:base.k, fora:'', veioDe:'' };
+  var k = base.k, veio = '';
+  if (c === 'apto' && (base.k === 'idsim' || base.k === 'idnao')) { k = 'apto'; veio = base.k; }
+  // 16/12 — o apto cujo fornecedor está na Q18 sai para o card próprio.
+  // Se o pedido JÁ foi emitido não há o que barrar: fica no apto como
+  // emitido, e a coluna Q18 da lista é que avisa.
+  if (k === 'apto') {
+    try {
+      if (prcQ18De(l) && !prcPedidoDe(l)) return { k:'q18', fora:'', veioDe:veio || 'apto' };
+    } catch (e) {}
+  }
+  return { k:k, fora:'', veioDe:veio };
 }
 
 async function prcCarregarDec(forcar){
@@ -25051,7 +25065,7 @@ function prcLerPlanilha(linhas, arquivo){
 }
 
 function prcContar(){
-  var r = { total:0, apto:0, idsim:0, idnao:0, fora:0, motivos:{}, pros:{}, rcs:{},
+  var r = { total:0, apto:0, q18:0, idsim:0, idnao:0, fora:0, motivos:{}, pros:{}, rcs:{},
             // o desfecho dos aptos, pela medição e pela Q18
             emi:{ emitido:0, memorizado:0, naoemitir:0, falta:0 },
             migrados:0, concNao:0 };
@@ -25065,6 +25079,7 @@ function prcContar(){
       if (sf.veioDe) r.migrados++;
       if (prcConcDe(l) === 'naoapto') r.concNao++;
       if (sf.k === 'apto') r.emi[prcDesfecho(l)]++;
+      if (sf.k === 'q18') r.emi.naoemitir++;
     }
     else { r.fora++; r.motivos[l.fora || 'outro'] = (r.motivos[l.fora || 'outro'] || 0) + 1; }
   });
@@ -25205,6 +25220,7 @@ async function prcAbrir(){
     }
     if (typeof q18pCarregar === 'function' && typeof rpdQ18Pronta === 'function'
         && !rpdQ18Pronta()) await q18pCarregar();
+    await prcDistCarregar();
   } catch (e) { console.warn('prcAbrir:', e); }
   prcRender();
 }
@@ -25244,10 +25260,12 @@ function prcRender(recado){
         ? '<strong style="color:var(--vd)">' + cpNum(c.emi.emitido) + '</strong> emitido(s)'
           + (c.emi.memorizado ? ' · <strong style="color:' + CP_COR_MEM + '">'
               + cpNum(c.emi.memorizado) + '</strong> memorizado(s)' : '')
-          + ' · <strong style="color:var(--vm)">' + cpNum(c.emi.naoemitir) + '</strong>'
-          + ' não seguem (Q18)'
-          + '<div style="margin-top:2px">de ' + cpNum(n) + ' aptos</div>'
+          + '<div style="margin-top:2px">de ' + cpNum(n) + ' aptos'
+          + (c.q18 ? ' · ' + cpNum(c.q18) + ' fora pela Q18' : '') + '</div>'
         : x.sub;
+    }
+    if (x.k === 'q18') {
+      sub = n ? 'ID SAP na Q18 — fora do bolo e do script' : 'nenhum fornecedor impedido';
     }
     return '<div class="kc" onclick="prcFiltrar(\'' + x.k + '\')"'
       + ' title="clique para ver as linhas deste card"'
@@ -25262,7 +25280,7 @@ function prcRender(recado){
   box.innerHTML = '<div class="cd" style="border-top:3px solid var(--azm)">'
     + '<div class="cd-t" style="justify-content:space-between">'
     +   '<span>🧾 ' + cpNum(c.total) + ' linha(s) do relatório · '
-    +     cpNum(c.apto + c.idsim + c.idnao) + ' em conta, em ' + cpNum(c.nPros) + ' PRO(s) e '
+    +     cpNum(c.apto + c.q18 + c.idsim + c.idnao) + ' em conta, em ' + cpNum(c.nPros) + ' PRO(s) e '
     +     cpNum(c.nRcs) + ' RC(s)</span>'
     +   '<span style="display:flex;gap:8px">'
     +     '<button class="btn btn-p" onclick="prcScript()" title="os aptos sem pedido '
@@ -25271,7 +25289,7 @@ function prcRender(recado){
     +     '<button class="btn btn-s" onclick="prcExportar()">⬇ Baixar Excel</button>'
     +   '</span></div>'
     + '<div style="font-size:11px;color:var(--tx2);line-height:1.8;margin-bottom:.7rem">'
-    +   'Os três cards valem só para <strong>cotação não deserta</strong> (coluna O) e '
+    +   'Os cards valem só para <strong>cotação não deserta</strong> (coluna O) e '
     +   '<strong>com data em APROVADO_EM</strong> (coluna AF). O que separa é a coluna '
     +   '<strong>N (material idêntico)</strong> e a coluna <strong>U (observações)</strong>. '
     +   'Nos dois cards de verificar, a <strong>Conclusão</strong> marcada como <em>apto</em> '
@@ -25280,8 +25298,10 @@ function prcRender(recado){
                     : '') + '.'
     +   '<br>No <strong>APTO</strong>, o <strong>pedido</strong> vem da medição do Controle '
     +   'de Pedidos pela chave RC+item, e o <strong>Q18</strong> vem do ID SAP do fornecedor '
-    +   '(coluna G) contra a base do Montar base — fornecedor impedido entra como '
-    +   '<strong>não emitir</strong>.'
+    +   '(coluna G) contra a base do Montar base: fornecedor impedido <strong>sai do apto</strong> '
+    +   'para o card <strong>Fornecedor impedido · Q18</strong>, fora da distribuição e do '
+    +   'script — igual ao reaproveitamento. Se o pedido já tiver sido emitido, o item fica '
+    +   'no apto como emitido e a coluna Q18 é que avisa.'
     +   ((typeof _rjPedIx !== 'undefined' && _rjPedIx && _rjPedIx.atualizadoEm)
         ? ' Última medição lida: <strong>'
           + cpEsc(cpDataBR(String(_rjPedIx.atualizadoEm).slice(0, 10))) + '</strong>.'
@@ -25295,7 +25315,7 @@ function prcRender(recado){
     + '</div>'
     + (c.fora
         ? '<div style="font-size:11px;color:var(--tx2);margin-top:.6rem;line-height:1.7">'
-          + '<strong>' + cpNum(c.fora) + '</strong> linha(s) ficaram fora dos três cards: '
+          + '<strong>' + cpNum(c.fora) + '</strong> linha(s) ficaram fora dos cards: '
           + motivos.map(function(m){
               return cpEsc(m) + ' <strong>' + cpNum(c.motivos[m]) + '</strong>'; }).join(' · ')
           + '.</div>'
@@ -25315,6 +25335,7 @@ function prcRender(recado){
         : '')
     + (recado ? '<div style="font-size:11.5px;margin-top:.5rem">' + recado + '</div>' : '')
     + '</div>';
+  prcRenderDist();
   prcRenderLista();
 }
 
@@ -25335,6 +25356,7 @@ var PRC_COLS = [
   { t:'Conclusão',   k:'_conc',    w:'130px', so:'verificar' },
   { t:'Pedido',      k:'_pedido',  w:'110px', so:'apto' },
   { t:'Q18',         k:'_q18',     w:'110px', so:'apto' },
+  { t:'Comprador',   k:'_dono',    w:'120px', so:'dist' },
   { t:'Aprovado em', k:'aprovEm',  w:'95px' },
   { t:'Aprovado por',k:'aprovPor', w:'130px' },
   { t:'Preço total', k:'precoTot', w:'95px' }
@@ -25342,7 +25364,9 @@ var PRC_COLS = [
 function prcColsDo(k){
   return PRC_COLS.filter(function(c){
     if (!c.so) return true;
-    return c.so === 'apto' ? (k === 'apto') : (k === 'idsim' || k === 'idnao');
+    if (c.so === 'dist') return k === 'apto';
+    return c.so === 'apto' ? (k === 'apto' || k === 'q18')
+                           : (k === 'idsim' || k === 'idnao');
   });
 }
 // o que a célula especial mostra
@@ -25374,8 +25398,15 @@ function prcCelula(c, x, fnConc){
     var q = prcQ18De(x);
     if (!q) return '<td style="color:var(--tx2)">—</td>';
     return '<td style="font-size:11px;white-space:nowrap">'
-      + '<span style="font-weight:700;color:var(--vm)">' + cpEsc(q) + '</span>'
-      + '<div style="font-size:10px;color:var(--vm)">não emitir</div></td>';
+      + '<span style="font-weight:700;color:var(--vm)">🚫 ' + cpEsc(q) + '</span>'
+      + '<div style="font-size:10px;color:var(--vm)">'
+      + cpEsc(prcPedidoDe(x) ? 'pedido já emitido' : 'não emitir') + '</div></td>';
+  }
+  if (c.k === '_dono') {
+    var d = prcDonoDe(x);
+    return '<td style="font-size:10.5px;font-weight:600">'
+      + (d ? cpEsc(d) : '<span style="color:var(--am);font-weight:400">—</span>')
+      + '</td>';
   }
   return null;
 }
@@ -25433,6 +25464,7 @@ function prcValorTxt(c, x){
   if (c.k === '_pedido') return prcPedidoDe(x)
     ? (prcPedidoDe(x) + (prcPedStatusDe(x) ? ' (' + prcPedStatusDe(x) + ')' : '')) : '';
   if (c.k === '_q18')    return prcQ18De(x) ? (prcQ18De(x) + ' — não emitir') : '';
+  if (c.k === '_dono')   return prcDonoDe(x);
   return String(x[c.k] || '').replace(/\s+/g, ' ');
 }
 function prcTxtLista(k){
@@ -25510,6 +25542,311 @@ function prcScript(){
   }
 }
 
+// ══ A DISTRIBUIÇÃO DOS APTOS DO PROCUREON (16/12) ══════════════
+//
+// André: "preciso que no card apto eu consiga fazer a distribuição
+// igual tem no reap."
+//
+// É a mesma régua do reaproveitamento, com as mesmas peças: a equipe
+// cadastrada na Distribuição do MAPA, repartição em partes iguais,
+// AGRUPADA POR FORNECEDOR (as RCs do mesmo ganhador caem com o mesmo
+// comprador), ajuste na mão com −5/+5 e quem já tem dono não se mexe.
+// O que entra no bolo é só o que DÁ PARA EMITIR: fora os que já têm
+// pedido emitido ou memorizado e fora os impedidos na Q18 — os mesmos
+// itens que vão para o script.
+var PRC_DIST_DOC = 'procureon_dist';
+var _prcDist = { itens:{}, carregado:false, em:'', por:'' };
+
+async function prcDistCarregar(forcar){
+  if (_prcDist.carregado && !forcar) return _prcDist;
+  try {
+    var db = getDB(); if (!db) { _prcDist.carregado = true; return _prcDist; }
+    var d = await db.collection('config').doc(PRC_DIST_DOC).get();
+    if (d && d.exists) {
+      var D = d.data() || {};
+      _prcDist = { itens:D.itens || {}, carregado:true, em:D.em || '', por:D.por || '' };
+    } else { _prcDist.carregado = true; }
+  } catch (e) { console.warn('prcDistCarregar:', e); _prcDist.carregado = true; }
+  return _prcDist;
+}
+
+async function prcDistGravar(){
+  try {
+    var db = getDB(); if (!db) return _cpGravou(false, 'sem conexão com a base');
+    if (!_prcDist.carregado) await prcDistCarregar(true);
+    await db.collection('config').doc(PRC_DIST_DOC).set({
+      itens:_prcDist.itens || {}, em:new Date().toISOString(), por:cpQuem() });
+    return _cpGravou(true);
+  } catch (e) {
+    console.warn('prcDistGravar:', e);
+    return _cpGravou(false, String((e && (e.message || e.code)) || e));
+  }
+}
+
+function prcDonoDe(l){
+  try { return String(((_prcDist && _prcDist.itens) || {})[prcChave(l)] || ''); }
+  catch (e) { return ''; }
+}
+
+// o bolo: os aptos que ainda faltam emitir — os mesmos do script
+function prcDistAptos(){
+  try { return prcScriptLinhas(); } catch (e) { return []; }
+}
+
+function prcDistRepartir(refazer){
+  var aptos = prcDistAptos();
+  var eq = rpdDistEquipe();
+  if (!eq.length) return { ok:false, erro:'nenhum comprador na equipe da Distribuição do MAPA' };
+  var conta = {}, donoDoForn = {};
+  eq.forEach(function(n){ conta[n] = 0; });
+  if (!refazer) {
+    aptos.forEach(function(x){
+      var d = _prcDist.itens[prcChave(x)];
+      if (d && conta[d] !== undefined) {
+        conta[d]++;
+        var f = rpdFornChave(x);
+        if (f && !donoDoForn[f]) donoDoForn[f] = d;
+      }
+    });
+  }
+  var grupos = {}, soltos = [];
+  aptos.forEach(function(x){
+    var ch = prcChave(x);
+    if (!refazer && _prcDist.itens[ch]) return;
+    var f = rpdFornChave(x);
+    if (!f) { soltos.push(x); return; }
+    (grupos[f] = grupos[f] || { f:f, forn:x.forn || '', itens:[] }).itens.push(x);
+  });
+  var menos = function(){
+    var alvo = eq[0];
+    eq.forEach(function(p){ if (conta[p] < conta[alvo]) alvo = p; });
+    return alvo;
+  };
+  var n = 0, nGrupos = 0, nJunto = 0;
+  Object.keys(grupos).map(function(k){ return grupos[k]; })
+    .sort(function(x, y){
+      return y.itens.length - x.itens.length
+          || String(x.forn).localeCompare(String(y.forn)); })
+    .forEach(function(g){
+      var alvo = donoDoForn[g.f] && conta[donoDoForn[g.f]] !== undefined
+        ? donoDoForn[g.f] : menos();
+      donoDoForn[g.f] = alvo;
+      nGrupos++;
+      if (g.itens.length > 1) nJunto += g.itens.length;
+      g.itens.forEach(function(x){
+        _prcDist.itens[prcChave(x)] = alvo; conta[alvo]++; n++; });
+    });
+  soltos.forEach(function(x){
+    var alvo = menos();
+    _prcDist.itens[prcChave(x)] = alvo; conta[alvo]++; n++;
+  });
+  return { ok:true, n:n, conta:conta, total:aptos.length,
+           grupos:nGrupos, juntos:nJunto, soltos:soltos.length };
+}
+
+async function prcDistribuir(refazer){
+  await prcDistCarregar();
+  var r = prcDistRepartir(!!refazer);
+  if (!r.ok) { prcRender('<span style="color:var(--vm)">✗ ' + cpEsc(r.erro)
+    + ' — cadastre a equipe na aba Distribuição do MAPA.</span>'); return r; }
+  var ok = await prcDistGravar();
+  prcRender(ok
+    ? '<span style="color:var(--vd)">✓ ' + cpNum(r.n) + ' item(ns) distribuídos entre '
+      + cpNum(Object.keys(r.conta).length) + ' comprador(es)'
+      + (r.grupos ? ', agrupados em ' + cpNum(r.grupos) + ' fornecedor(es)'
+          + (r.juntos ? ' — ' + cpNum(r.juntos) + ' RC(s) caíram juntas por serem do mesmo '
+              + 'fornecedor' : '') : '')
+      + (r.soltos ? ' · ' + cpNum(r.soltos) + ' sem fornecedor na planilha, repartidos um a '
+          + 'um' : '')
+      + '.</span>'
+    : '<span style="color:var(--vm)">✗ distribuí na tela, mas não consegui gravar.</span>');
+  return r;
+}
+
+async function prcDistMover(nome, quantos){
+  await prcDistCarregar();
+  var aptos = prcDistAptos();
+  var q = Math.max(1, Math.round(Math.abs(+quantos || 1)));
+  if (+quantos > 0) {
+    var sem = aptos.filter(function(x){ return !_prcDist.itens[prcChave(x)]; });
+    var i = 0;
+    for (; i < q && i < sem.length; i++) _prcDist.itens[prcChave(sem[i])] = nome;
+    if (i < q) {
+      var cont = {};
+      aptos.forEach(function(x){ var d = _prcDist.itens[prcChave(x)];
+        if (d && d !== nome) cont[d] = (cont[d] || 0) + 1; });
+      var ordem = Object.keys(cont).sort(function(x, y){ return cont[y] - cont[x]; });
+      for (var j = 0; j < ordem.length && i < q; j++) {
+        var donos = aptos.filter(function(x){
+          return _prcDist.itens[prcChave(x)] === ordem[j]; });
+        for (var k = 0; k < donos.length && i < q; k++, i++)
+          _prcDist.itens[prcChave(donos[k])] = nome;
+      }
+    }
+  } else {
+    var meus = aptos.filter(function(x){ return _prcDist.itens[prcChave(x)] === nome; });
+    for (var m = 0; m < q && m < meus.length; m++) delete _prcDist.itens[prcChave(meus[m])];
+  }
+  var ok = await prcDistGravar();
+  prcRender(ok ? '' : '<span style="color:var(--vm)">✗ mudei na tela, mas não gravei.</span>');
+}
+
+function prcDistConta(){
+  var aptos = prcDistAptos();
+  var por = {}, sem = 0, vistos = {};
+  rpdDistEquipe().forEach(function(n){ por[n] = 0; });
+  aptos.forEach(function(x){
+    var ch = prcChave(x);
+    vistos[ch] = 1;
+    var d = _prcDist.itens[ch];
+    if (d) por[d] = (por[d] || 0) + 1; else sem++;
+  });
+  // quem já tinha dono e saiu do bolo (virou pedido, caiu na Q18, mudou
+  // de card): fica numa lista à parte em vez de sumir sem explicação
+  var orf = [];
+  Object.keys(_prcDist.itens || {}).forEach(function(k){
+    if (!vistos[k]) orf.push({ chave:k, nome:_prcDist.itens[k] });
+  });
+  return { por:por, sem:sem, total:aptos.length, orfaos:orf };
+}
+
+async function prcDistLimparOrfaos(){
+  var c = prcDistConta();
+  if (!c.orfaos.length) return 0;
+  c.orfaos.forEach(function(o){ delete _prcDist.itens[o.chave]; });
+  var ok = await prcDistGravar();
+  prcRender(ok
+    ? '<span style="color:var(--vd)">✓ ' + cpNum(c.orfaos.length) + ' item(ns) saíram da '
+      + 'distribuição porque não estão mais no bolo.</span>'
+    : '<span style="color:var(--vm)">✗ tirei na tela, mas não consegui gravar.</span>');
+  return c.orfaos.length;
+}
+
+// fornecedor partido entre compradores — quase sempre por ajuste na mão
+function prcFornPartidos(){
+  var por = {};
+  prcDistAptos().forEach(function(x){
+    var f = rpdFornChave(x); if (!f) return;
+    var d = _prcDist.itens[prcChave(x)]; if (!d) return;
+    var o = por[f] = por[f] || { forn:x.forn || '', donos:{}, n:0 };
+    o.donos[d] = 1; o.n++;
+  });
+  return Object.keys(por).map(function(k){ return por[k]; })
+    .filter(function(o){ return Object.keys(o.donos).length > 1; })
+    .sort(function(a, b){ return b.n - a.n; });
+}
+
+// o script de UM comprador: as mesmas 12 colunas do modelo
+function prcScriptDe(nome){
+  try {
+    var l = prcDistAptos().filter(function(x){ return prcDonoDe(x) === nome; });
+    if (!l.length) { alert('Nenhum item com ' + nome + ' no bolo de hoje.'); return null; }
+    var aoa = [PRC_SCRIPT_COLS.map(function(c){ return c[0]; })];
+    l.forEach(function(x){
+      aoa.push(PRC_SCRIPT_COLS.map(function(c){
+        var v = x[c[1]] || ''; return (v === '—') ? '' : v; }));
+    });
+    var ws = XLSX.utils.aoa_to_sheet(aoa);
+    ws['!cols'] = [{wch:16},{wch:13},{wch:16},{wch:14},{wch:44},{wch:18},{wch:34},
+                   {wch:14},{wch:12},{wch:12},{wch:18},{wch:10}];
+    var wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Planilha1');
+    var arq = 'Script_' + String(nome).replace(/[^0-9A-Za-zÀ-ú]+/g, '_')
+      + '_' + cpHojeISO().replace(/-/g, '') + '.xlsx';
+    XLSX.writeFile(wb, arq, { compression:true });
+    return { arquivo:arq, n:l.length };
+  } catch (e) {
+    alert('Não consegui gerar o script: ' + (e && e.message ? e.message : e));
+    return null;
+  }
+}
+
+function prcRenderDist(){
+  var box = document.getElementById('prc-dist');
+  if (!box) return;
+  if (!_prcBase || !_prcBase.linhas.length) { box.innerHTML = ''; return; }
+  var c = prcDistConta();
+  var eq = rpdDistEquipe();
+  var h = '<div class="cd" style="border-top:3px solid var(--az)">'
+    + '<div class="cd-t" style="justify-content:space-between">'
+    +   '<span>⚖ Distribuição dos aptos — ' + cpNum(c.total) + ' item(ns) a emitir</span>'
+    +   '<span style="display:flex;gap:8px">'
+    +     '<button class="btn btn-p" onclick="prcDistribuir(false)">⚖ Distribuir o que falta'
+    +       '</button>'
+    +     '<button class="btn btn-s" onclick="prcDistribuir(true)">↻ Refazer do zero</button>'
+    +   '</span></div>'
+    + '<div style="font-size:11px;color:var(--tx2);line-height:1.8;margin-bottom:.6rem">'
+    +   'A equipe é a mesma cadastrada na <strong>Distribuição do MAPA</strong>, repartida em '
+    +   'partes iguais. Use <strong>−5</strong> e <strong>+5</strong> para ajustar; quem já '
+    +   'tem dono não se mexe.'
+    +   '<br>Entra no bolo só o que <strong>dá para emitir</strong>: fora os que já têm '
+    +   'pedido emitido ou memorizado na medição e fora os <strong>impedidos na Q18</strong> '
+    +   '— os mesmos itens do script.'
+    +   '<br>A repartição é <strong>por fornecedor</strong>: todas as RCs do mesmo ID SAP '
+    +   'caem com o mesmo comprador, para a emissão sair de uma vez.'
+    + '</div>'
+    + (function(){
+        var p = [];
+        try { p = prcFornPartidos(); } catch (e) { p = []; }
+        if (!p.length) return '';
+        return '<div style="font-size:11.5px;color:var(--am);margin-bottom:.6rem">⚠ '
+          + '<strong>' + cpNum(p.length) + '</strong> fornecedor(es) estão divididos entre '
+          + 'compradores: '
+          + cpEsc(p.slice(0, 4).map(function(x){
+              return (x.forn || '(sem nome)') + ' (' + Object.keys(x.donos).length
+                + ' compradores, ' + x.n + ' itens)'; }).join(' · '))
+          + (p.length > 4 ? ' e mais ' + cpNum(p.length - 4) : '')
+          + '. <strong>↻ Refazer do zero</strong> junta tudo de novo.</div>';
+      })();
+  if (!eq.length) {
+    h += '<div class="al al-a" style="font-size:12px">⚠ Nenhum comprador cadastrado na '
+      + 'Distribuição do MAPA — cadastre a equipe lá e volte aqui.</div></div>';
+    box.innerHTML = h; return;
+  }
+  h += '<div style="display:flex;gap:8px;flex-wrap:wrap">';
+  eq.forEach(function(n){
+    var q = c.por[n] || 0;
+    var nome = String(n).replace(/'/g, "\\'");
+    h += '<div style="flex:1;min-width:150px;border:1.5px solid '
+      + (q ? 'var(--az)' : 'var(--brd)') + ';border-radius:10px;padding:.5rem .7rem;'
+      + 'background:' + (q ? 'var(--azc)' : 'var(--bg2)') + '">'
+      + '<div style="font-size:10px;font-weight:700;color:var(--tx2);letter-spacing:.3px;'
+      +   'text-transform:uppercase">' + cpEsc(n) + '</div>'
+      + '<div style="font-size:21px;font-weight:800;line-height:1.15;color:'
+      +   (q ? 'var(--az)' : 'var(--tx2)') + '">' + cpNum(q) + '</div>'
+      + '<div style="display:flex;gap:4px;margin-top:3px;align-items:center">'
+      +   '<button class="btn btn-s" style="padding:0 7px;font-size:12px;line-height:18px"'
+      +     ' onclick="prcDistMover(\'' + nome + '\',-5)">−5</button>'
+      +   '<button class="btn btn-s" style="padding:0 7px;font-size:12px;line-height:18px"'
+      +     ' onclick="prcDistMover(\'' + nome + '\',5)">+5</button>'
+      +   (q ? '<button class="btn btn-s" style="padding:0 7px;font-size:11px;'
+            + 'line-height:18px" title="o script só deste comprador, nas 12 colunas do '
+            + 'modelo" onclick="prcScriptDe(\'' + nome + '\')">📜</button>' : '')
+      + '</div></div>';
+  });
+  h += '</div>'
+    + (c.sem ? '<div style="font-size:11.5px;color:var(--am);margin-top:.5rem">⚠ <strong>'
+        + cpNum(c.sem) + '</strong> item(ns) ainda sem comprador — clique em '
+        + '<strong>Distribuir o que falta</strong>.</div>'
+      : '<div style="font-size:11.5px;color:var(--vd);margin-top:.5rem">✓ todos os itens a '
+        + 'emitir têm comprador.</div>')
+    + ((c.orfaos || []).length
+        ? '<div style="font-size:11.5px;color:var(--vm);margin-top:.4rem">⚠ <strong>'
+          + cpNum(c.orfaos.length) + '</strong> item(ns) que você já tinha distribuído '
+          + '<strong>não estão mais no bolo</strong> (viraram pedido, caíram na Q18 ou '
+          + 'mudaram de card). <button class="btn btn-s" style="padding:1px 8px;'
+          + 'font-size:11px;border-color:var(--vm);color:var(--vm)" '
+          + 'onclick="prcDistLimparOrfaos()">🧹 tirar da distribuição</button></div>'
+        : '')
+    + (_prcDist.em
+        ? '<div style="font-size:10.5px;color:var(--tx2);margin-top:.4rem">Última '
+          + 'distribuição em ' + cpDataBR(String(_prcDist.em).slice(0, 10))
+          + (_prcDist.por ? ' por ' + cpEsc(_prcDist.por) : '') + '.</div>'
+        : '')
+    + '</div>';
+  box.innerHTML = h;
+}
+
 function prcExportar(){
   try {
     if (!_prcBase || !_prcBase.linhas.length) { alert('Nenhum relatório carregado.'); return null; }
@@ -25518,15 +25855,17 @@ function prcExportar(){
     PRC_CARDS.forEach(function(x){
       var l = prcLinhasDo(x.k);
       // as colunas do relatório e, no fim, as que nasceram no dash
-      var extra = (x.k === 'apto') ? ['PEDIDO','STATUS DO PEDIDO','Q18','CONCLUSÃO']
-                                   : ['CONCLUSÃO'];
+      var extra = (x.k === 'apto') ? ['PEDIDO','STATUS DO PEDIDO','Q18','COMPRADOR','CONCLUSÃO']
+        : (x.k === 'q18' ? ['PEDIDO','STATUS DO PEDIDO','Q18','CONCLUSÃO'] : ['CONCLUSÃO']);
       var aoa = [cab.concat(extra)];
       l.forEach(function(o){
         var base = PRC_CAMPOS.map(function(c){ return o[c[0]] || ''; });
         var conc = prcConcDe(o) === 'naoapto' ? 'não apto' : prcConcDe(o);
         aoa.push(x.k === 'apto'
-          ? base.concat([prcPedidoDe(o), prcPedStatusDe(o), prcQ18De(o), conc])
-          : base.concat([conc]));
+          ? base.concat([prcPedidoDe(o), prcPedStatusDe(o), prcQ18De(o), prcDonoDe(o), conc])
+          : (x.k === 'q18'
+              ? base.concat([prcPedidoDe(o), prcPedStatusDe(o), prcQ18De(o), conc])
+              : base.concat([conc])));
       });
       var ws = XLSX.utils.aoa_to_sheet(aoa);
       ws['!cols'] = aoa[0].map(function(){ return { wch:16 }; });
@@ -25543,7 +25882,8 @@ function prcExportar(){
       ['— falta emitir', c.emi.falta, 'sem pedido na medição e sem impedimento na Q18'],
       ['— emitidos', c.emi.emitido, 'a medição do Controle de Pedidos já mostra o pedido'],
       ['— memorizados', c.emi.memorizado, 'pedido memorizado (status 2)'],
-      ['— não seguem (Q18)', c.emi.naoemitir, 'fornecedor impedido na Q18, pelo ID SAP'],
+      ['FORNECEDOR IMPEDIDO · Q18', c.q18, 'ID SAP do fornecedor na base Q18 — sai do '
+        + 'apto, da distribuição e do script'],
       ['VERIFICAR ID · SIM', c.idsim, 'material idêntico SIM e observações preenchida'],
       ['VERIFICAR ID · NÃO', c.idnao, 'material idêntico NÃO, com ou sem observação'], [],
       ['Fora dos cards', c.fora, '']];
@@ -26001,7 +26341,7 @@ async function prcGovConc(chave, valor){
 function gpHtmlProcureon(){
   var c = null;
   try { c = prcContar(); } catch (e) { c = null; }
-  var emConta = c ? (c.apto + c.idsim + c.idnao) : 0;
+  var emConta = c ? (c.apto + c.q18 + c.idsim + c.idnao) : 0;
   var h = '<div class="cd"><div class="cd-t" style="justify-content:space-between">'
     + '<span>🧾 Procureon — ' + cpNum(emConta) + ' item(ns) em conta'
     +   (c ? ' · ' + cpNum(c.nPros) + ' PRO(s) e ' + cpNum(c.nRcs) + ' RC(s)' : '') + '</span>'
@@ -26018,10 +26358,12 @@ function gpHtmlProcureon(){
       + 'Suba a planilha em <strong>Controle de Pedidos › Procureon</strong>.</div></div>';
   }
   h += '<div style="font-size:11px;color:var(--tx2);line-height:1.8;margin-bottom:.7rem">'
-    + 'Os três cards valem só para <strong>cotação não deserta</strong> e <strong>com data '
+    + 'Os cards valem só para <strong>cotação não deserta</strong> e <strong>com data '
     + 'em APROVADO_EM</strong>. Clique em um deles para ver em qual situação está cada RC. '
     + 'No <strong>APTO</strong>, o número grande é o que <strong>falta emitir</strong>: o '
-    + 'pedido vem da medição (RC+item) e o Q18 vem do ID SAP do fornecedor.'
+    + 'pedido vem da medição (RC+item). O <strong>Q18</strong> vem do ID SAP do fornecedor e '
+    + 'tira o item do apto — a distribuição é feita na aba '
+    + '<strong>Controle de Pedidos › Procureon</strong>.'
     + '</div>';
   var card = function(x){
     var n = c[x.k] || 0;
@@ -26033,9 +26375,12 @@ function gpHtmlProcureon(){
         ? '<strong style="color:var(--vd)">' + cpNum(c.emi.emitido) + '</strong> emitido(s)'
           + (c.emi.memorizado ? ' · <strong style="color:' + CP_COR_MEM + '">'
               + cpNum(c.emi.memorizado) + '</strong> memorizado(s)' : '')
-          + ' · <strong style="color:var(--vm)">' + cpNum(c.emi.naoemitir) + '</strong>'
-          + ' não seguem (Q18)<div style="margin-top:2px">de ' + cpNum(n) + ' aptos</div>'
+          + '<div style="margin-top:2px">de ' + cpNum(n) + ' aptos'
+          + (c.q18 ? ' · ' + cpNum(c.q18) + ' fora pela Q18' : '') + '</div>'
         : x.sub;
+    }
+    if (x.k === 'q18') {
+      sub = n ? 'ID SAP na Q18 — não emitir' : 'nenhum fornecedor impedido';
     }
     return '<div class="kc" onclick="prcGovFiltrar(\'' + x.k + '\')"'
       + ' title="clique para ver as RCs deste card"'
@@ -26051,7 +26396,7 @@ function gpHtmlProcureon(){
     var mot = Object.keys(c.motivos).sort(function(a, b){
       return c.motivos[b] - c.motivos[a]; });
     h += '<div style="font-size:11px;color:var(--tx2);margin-top:.6rem;line-height:1.7">'
-      + '<strong>' + cpNum(c.fora) + '</strong> linha(s) do relatório ficaram fora dos três '
+      + '<strong>' + cpNum(c.fora) + '</strong> linha(s) do relatório ficaram fora dos '
       + 'cards: ' + mot.map(function(m){
           return cpEsc(m) + ' <strong>' + cpNum(c.motivos[m]) + '</strong>'; }).join(' · ')
       + '.</div>';
@@ -26207,7 +26552,8 @@ function gpContar(){
   c.sbpatec     = sbpAbertos().length;
   c.reap        = rpgItens().length;
   c.procureon   = (function(){
-    try { var x = prcContar(); return x.apto + x.idsim + x.idnao; } catch (e) { return 0; }
+    try { var x = prcContar(); return x.apto + x.q18 + x.idsim + x.idnao; }
+    catch (e) { return 0; }
   })();
   return { por:c, vindos:vindos, aguardando:aguardando, comData:comData, origem:origem };
 }
@@ -26292,7 +26638,7 @@ function gpRender(){
               var c = null;
               try { c = prcContar(); } catch (e) {}
               return '<div style="font-size:10px;color:var(--tx2);margin-top:4px">'
-                + (c && (c.apto + c.idsim + c.idnao)
+                + (c && (c.apto + c.q18 + c.idsim + c.idnao)
                     ? cpNum(c.emi.falta) + ' falta(m) emitir'
                     : 'suba o relatório em Controle de Pedidos') + '</div>';
             })()
