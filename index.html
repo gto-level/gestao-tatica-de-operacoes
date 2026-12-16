@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '16/12 13:05';
+var GTO_BUILD = '16/12 14:15';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -25286,6 +25286,9 @@ function prcRender(recado){
     +     '<button class="btn btn-p" onclick="prcScript()" title="os aptos sem pedido '
     +       'vinculado e fora da Q18, nas 12 colunas do modelo">📜 Gerar script ('
     +       cpNum(prcScriptLinhas().length) + ')</button>'
+    +     '<button class="btn btn-p" onclick="prcPlanilhaEquipe()" title="o mesmo modelo '
+    +       'do script com a coluna COMPRADOR na frente, e uma aba por comprador">'
+    +       '👥 Planilha da equipe</button>'
     +     '<button class="btn btn-s" onclick="prcExportar()">⬇ Baixar Excel</button>'
     +   '</span></div>'
     + '<div style="font-size:11px;color:var(--tx2);line-height:1.8;margin-bottom:.7rem">'
@@ -25761,6 +25764,96 @@ function prcScriptDe(nome){
   }
 }
 
+// ══ A PLANILHA DA EQUIPE (16/12) ══════════════════════════════
+//
+// André: "no card do Procureon preciso de uma planilha de exportação
+// para enviar os itens para a equipe... na planilha de script pode
+// colocar uma coluna antes do item do relatório com o nome do
+// comprador que foi distribuído."
+//
+// É o mesmo modelo do script, com COMPRADOR na frente, e uma ABA POR
+// COMPRADOR além da geral — assim dá para mandar o arquivo inteiro ou
+// recortar a aba de cada um. O botão 📜 Gerar script continua saindo
+// com as 12 colunas do modelo, sem coluna nenhuma a mais.
+var PRC_EQUIPE_COLS = [['COMPRADOR', '_dono']].concat(PRC_SCRIPT_COLS);
+
+function prcEquipeAoa(linhas){
+  var aoa = [PRC_EQUIPE_COLS.map(function(c){ return c[0]; })];
+  linhas.forEach(function(x){
+    aoa.push(PRC_EQUIPE_COLS.map(function(c){
+      if (c[1] === '_dono') return prcDonoDe(x) || '';
+      var v = x[c[1]] || '';
+      return (v === '—') ? '' : v;
+    }));
+  });
+  return aoa;
+}
+function _prcEquipeWs(linhas){
+  var aoa = prcEquipeAoa(linhas);
+  var ws = XLSX.utils.aoa_to_sheet(aoa);
+  ws['!cols'] = [{wch:16},{wch:16},{wch:13},{wch:16},{wch:14},{wch:44},{wch:18},
+                 {wch:34},{wch:14},{wch:12},{wch:12},{wch:18},{wch:10}];
+  ws['!autofilter'] = { ref: XLSX.utils.encode_range({
+    s:{ r:0, c:0 }, e:{ r:Math.max(1, aoa.length) - 1, c:PRC_EQUIPE_COLS.length - 1 } }) };
+  return ws;
+}
+// nome de aba do Excel: sem os caracteres proibidos e no máximo 31
+function _prcAbaNome(n, usados){
+  var t = String(n || 'SEM DONO').replace(/[\\\/\?\*\[\]:]/g, ' ').trim().slice(0, 28)
+    || 'SEM DONO';
+  var base = t, i = 2;
+  while (usados[t.toUpperCase()]) { t = base.slice(0, 26) + ' ' + (i++); }
+  usados[t.toUpperCase()] = 1;
+  return t;
+}
+
+function prcPlanilhaEquipe(){
+  try {
+    var l = prcDistAptos();
+    if (!l.length) {
+      alert('Nenhum item a emitir — não há o que mandar para a equipe.');
+      return null;
+    }
+    // ordena por comprador e, dentro dele, por fornecedor: é assim que
+    // a pessoa emite, um fornecedor de cada vez
+    var ord = l.slice().sort(function(x, y){
+      var dx = prcDonoDe(x), dy = prcDonoDe(y);
+      if (dx !== dy) return (dx || 'zzz').localeCompare(dy || 'zzz');
+      var fx = String(x.forn || ''), fy = String(y.forn || '');
+      if (fx !== fy) return fx.localeCompare(fy);
+      return String(x.rc).localeCompare(String(y.rc));
+    });
+    var wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, _prcEquipeWs(ord), 'GERAL');
+    // uma aba por comprador, na ordem da equipe
+    var por = {}, semDono = [];
+    ord.forEach(function(x){
+      var d = prcDonoDe(x);
+      if (!d) { semDono.push(x); return; }
+      (por[d] = por[d] || []).push(x);
+    });
+    var usados = { GERAL:1 };
+    rpdDistEquipe().concat(Object.keys(por)).forEach(function(n){
+      if (!por[n] || por[n]._feito) return;
+      por[n]._feito = true;
+      XLSX.utils.book_append_sheet(wb, _prcEquipeWs(por[n]), _prcAbaNome(n, usados));
+    });
+    if (semDono.length)
+      XLSX.utils.book_append_sheet(wb, _prcEquipeWs(semDono), _prcAbaNome('SEM DONO', usados));
+    var nome = 'Procureon_equipe_' + cpHojeISO().replace(/-/g, '') + '.xlsx';
+    XLSX.writeFile(wb, nome, { compression:true });
+    prcRender('<span style="color:var(--vd)">✓ ' + cpEsc(nome) + ' — ' + cpNum(ord.length)
+      + ' item(ns) a emitir, em ' + cpNum(wb.SheetNames.length - 1) + ' aba(s) de comprador'
+      + (semDono.length ? ' <span style="color:var(--am)">· ' + cpNum(semDono.length)
+          + ' sem comprador foram para a aba SEM DONO — distribua antes de mandar</span>'
+          : '') + '.</span>');
+    return { arquivo:nome, n:ord.length, abas:wb.SheetNames, semDono:semDono.length };
+  } catch (e) {
+    alert('Não consegui gerar a planilha: ' + (e && e.message ? e.message : e));
+    return null;
+  }
+}
+
 function prcRenderDist(){
   var box = document.getElementById('prc-dist');
   if (!box) return;
@@ -25774,6 +25867,8 @@ function prcRenderDist(){
     +     '<button class="btn btn-p" onclick="prcDistribuir(false)">⚖ Distribuir o que falta'
     +       '</button>'
     +     '<button class="btn btn-s" onclick="prcDistribuir(true)">↻ Refazer do zero</button>'
+    +     '<button class="btn btn-s" onclick="prcPlanilhaEquipe()">👥 Planilha da equipe'
+    +       '</button>'
     +   '</span></div>'
     + '<div style="font-size:11px;color:var(--tx2);line-height:1.8;margin-bottom:.6rem">'
     +   'A equipe é a mesma cadastrada na <strong>Distribuição do MAPA</strong>, repartida em '
@@ -25784,6 +25879,10 @@ function prcRenderDist(){
     +   '— os mesmos itens do script.'
     +   '<br>A repartição é <strong>por fornecedor</strong>: todas as RCs do mesmo ID SAP '
     +   'caem com o mesmo comprador, para a emissão sair de uma vez.'
+    +   '<br><strong>👥 Planilha da equipe</strong> é o que você manda para eles: o mesmo '
+    +   'modelo do script com a coluna <strong>COMPRADOR</strong> na frente, uma aba '
+    +   '<strong>GERAL</strong> e uma aba para cada comprador. O <strong>📜</strong> de '
+    +   'cada card baixa só o script daquela pessoa, nas 12 colunas do modelo.'
     + '</div>'
     + (function(){
         var p = [];
@@ -26349,6 +26448,9 @@ function gpHtmlProcureon(){
     +   (emConta ? '<button class="btn btn-p" onclick="prcScript()" title="os aptos sem '
           + 'pedido vinculado e fora da Q18, nas 12 colunas do modelo">📜 Gerar script ('
           + cpNum(prcScriptLinhas().length) + ')</button>'
+          + '<button class="btn btn-p" onclick="prcPlanilhaEquipe()" title="o modelo do '
+          + 'script com a coluna COMPRADOR na frente, e uma aba por comprador">'
+          + '👥 Planilha da equipe</button>'
           + '<button class="btn btn-s" onclick="prcExportar()">⬇ Baixar Excel</button>'
                  : '')
     +   '<button class="btn btn-s" onclick="gpAbrirCard(\'procureon\')">✕ Fechar</button>'
