@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '16/12 14:15';
+var GTO_BUILD = '16/12 17:10';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -7452,7 +7452,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--azm);box
             </label>
             <span id="ped-status-msg" style="font-size:11.5px;color:var(--tx2)"></span>
           </div>
-          <div style="font-size:10px;color:var(--tx2);margin-top:8px">Colunas lidas: <strong>Analista, RC, Item RC, Liberado E&amp;P, Fila GOV, Status, SLA, Prazo</strong> — obrigatória: RC. Os cards de cima somam por <em>Status</em>; clicando num deles aparecem as <em>Filas GOV</em> daquele status. A ordem das colunas não importa: a leitura é pelo nome.</div>
+          <div style="font-size:10px;color:var(--tx2);margin-top:8px">Colunas lidas: <strong>Analista, RC, Item RC, Liberado E&amp;P, Fila GOV, Status, SLA, Prazo</strong> — obrigatória: RC. Os cards de cima somam por <em>Status</em>; clicando num deles aparecem as <em>Filas GOV</em> daquele status. A ordem das colunas não importa: a leitura é pelo nome.<br><strong>Liberado E&amp;P</strong> é um card só, com tudo que começa com <em>Liberado</em> ou <em>Lib.</em> — inclusive a liberação condicionada ao valor (<em>Lib. se vlr. …</em>). Clicando nele, abre a distribuição por <strong>motivo</strong> (o que vem depois da barra: Item da RAC, Item de IF6, Sobressalente de Buzios, Item de SMS, e a própria condicionada), e cada motivo filtra a tabela. <em>Não liberado</em> e vazio ficam de fora.</div>
           <div id="ped-resumo"></div>
         </div>
         <div id="ped-cards" style="margin-bottom:.75rem"></div>
@@ -81568,6 +81568,8 @@ var _pedDados = [];
 var _pedStatusFiltro = null;   // 1º nível
 var _pedFilaFiltro   = null;   // 2º nível
 var _pedLibFiltro    = null;   // marcação lateral
+var _pedMotFiltro    = null;   // 2º nível do liberado: o motivo
+var _pedMotLista     = [];
 var _pedStatusLista  = [];
 var _pedFilasLista   = [];
 var _pedResumo = null;
@@ -81599,8 +81601,34 @@ function _pedFila(r){ return String((r && r.filaGov) || '').trim() || 'Sem fila'
 // Marcação da coluna "Liberado E&P": conta SÓ quem está escrito "Liberado".
 // Comparação exata de propósito — "Não liberado" e "Abaixo de 85k" não entram
 // (um "contém liberado" pegaria o "Não liberado" junto).
+// 16/12 — André: "não está aparecendo o Liberado E&P". A planilha dele
+// não traz "Liberado" sozinho: traz o MOTIVO junto —
+//   "Liberado | Item da RAC", "Liberado | Item de IF6",
+//   "Liberado | Sobressalente de Buzios", "Liberado | Item de SMS"
+// e a liberação condicionada ao valor:
+//   "Lib. se vlr. <=R$92,5mil", "Lib. se vlr.<= Nota da RC".
+// Como a comparação era exata, nenhuma linha batia e o card sumia.
+//
+// E depois: "vamos fazer um card total, tem 50 itens liberado; dentro
+// destes 50 tem 8 Lib. se vlr. <= 92,5 mil; ao clicar no card
+// Liberados ele mostra a distribuição em outros cards." Então é UM
+// card com os 50 e, dentro dele, um card por motivo — a mesma régua
+// de Status → Fila GOV. "Não liberado" e vazio continuam de fora.
 function _pedLibTipo(r){
-  return _cobNorm(r && r.liberado) === 'liberado' ? _PED_LIB.nome : '';
+  var t = _cobNorm(r && r.liberado);
+  if (!t) return '';
+  if (/^nao\b/.test(t)) return '';
+  if (/^lib\b|^lib[.\s]|^liberado\b/.test(t)) return _PED_LIB.nome;
+  return '';
+}
+// O motivo: o que vem depois da barra ("Liberado | Item da RAC") e,
+// quando não tem barra, o texto inteiro — é o caso da liberação
+// condicionada ao valor, que é um motivo por si só.
+function _pedLibMotivo(r){
+  var t = String((r && r.liberado) || '').trim().replace(/\s+/g, ' ');
+  var i = t.indexOf('|');
+  var m = (i === -1) ? t : t.slice(i + 1).trim();
+  return m || 'sem motivo na planilha';
 }
 
 function _pedEhFast(){
@@ -81664,7 +81692,8 @@ function govPedidosRender(){
 // ── Card do TOTAL (1ª linha do bloco lateral) ──
 function _pedCardTotal(){
   if (!_pedDados.length) return '';
-  var ativo = (_pedStatusFiltro === null && _pedFilaFiltro === null && _pedLibFiltro === null);
+  var ativo = (_pedStatusFiltro === null && _pedFilaFiltro === null && _pedLibFiltro === null
+               && _pedMotFiltro === null);
   return '<div data-ped="linha-total" style="display:flex;margin-bottom:10px">'
     + '<div onclick="govPedidosLimparTudo()" title="Mostrar todos os itens"'
     + ' style="cursor:pointer;display:flex;align-items:center;justify-content:center;gap:10px;flex:1 1 auto;'
@@ -81784,28 +81813,62 @@ function _pedDesenhar(){
     }
 
     // ── Bloco lateral: Total + Liberados E&P ──
-    var qtdLib = _pedDados.filter(function(r){ return _pedLibTipo(r) !== ''; }).length;
-    var temLib = qtdLib > 0;
+    // Um card só com TODOS os liberados; a distribuição por motivo
+    // abre embaixo quando ele é clicado, igual Status → Fila GOV.
+    var qtdLib = _pedDados.filter(function(r){ return _pedLibTipo(r) === _PED_LIB.nome; }).length;
     var onL = (_pedLibFiltro === _PED_LIB.nome);
     var lateral = '<div data-ped="lateral" style="border-right:1px dashed var(--brd);padding-right:18px;min-width:220px">'
       + _pedCardTotal()
-      + (temLib
-          // sem rótulo aqui: o próprio card já diz o que é
+      + (qtdLib
           ? (_pedLibFiltro
               ? '<div style="display:flex;align-items:center;justify-content:center;margin-bottom:6px">'
                 + '<button class="btn btn-s" style="font-size:10px;padding:1px 8px" onclick="govPedidosLibFiltrar(-1)">✕ limpar</button></div>'
               : '')
             + '<div data-ped="linha-lib" style="display:flex;gap:10px;flex-wrap:wrap">'
-            + '<div onclick="govPedidosLibFiltrar(0)" title="Filtrar os itens liberados para E&P"'
+            + '<div onclick="govPedidosLibFiltrar(0)" title="Ver a distribuição por motivo"'
             + ' style="cursor:pointer;background:' + (onL ? _PED_LIB.cor : _PED_LIB.bg)
             + ';color:' + (onL ? '#fff' : _PED_LIB.cor)
-            + ';border:1.5px solid ' + _PED_LIB.cor + ';border-radius:8px;padding:8px 14px;text-align:center;'
-            + 'line-height:1.2;flex:1 1 0;min-width:104px">'
+            + ';border:1.5px solid ' + _PED_LIB.cor + ';border-radius:8px;padding:8px 14px;'
+            + 'text-align:center;line-height:1.2;flex:1 1 0;min-width:104px">'
             + '<div style="font-size:19px;font-weight:800">' + qtdLib + '</div>'
-            + '<div style="font-size:9px;font-weight:700;text-transform:uppercase;letter-spacing:.3px">' + _cobEsc(_PED_LIB.nome) + '</div>'
+            + '<div style="font-size:9px;font-weight:700;text-transform:uppercase;letter-spacing:.3px">'
+            + _cobEsc(_PED_LIB.nome) + (onL ? ' ▾' : '') + '</div>'
             + '</div></div>'
-          : '')
+          : '<div style="font-size:10.5px;color:var(--tx2);margin-top:8px">Nenhum item '
+            + 'marcado na coluna <strong>Liberado E&amp;P</strong>.</div>')
       + '</div>';
+
+    // ── 2º nível do Liberado: a distribuição por motivo ──
+    if (onL) {
+      var liberados = _pedDados.filter(function(r){
+        return _pedLibTipo(r) === _PED_LIB.nome; });
+      var porMot = _cobAgrupar(liberados, _pedLibMotivo);
+      _pedMotLista = Object.keys(porMot).sort(function(a, b){
+        return porMot[b] - porMot[a] || a.localeCompare(b); });
+      var htmlMot = '';
+      for (i = 0; i < _pedMotLista.length; i++) {
+        var nm = _pedMotLista[i];
+        var onM = (_pedMotFiltro !== null && _cobIgual(_pedMotFiltro, nm));
+        htmlMot += '<div onclick="govPedidosMotivoFiltrar(' + i + ')" title="Filtrar por este motivo"'
+          + ' style="cursor:pointer;background:' + (onM ? _PED_LIB.cor : _PED_LIB.bg)
+          + ';color:' + (onM ? '#fff' : _PED_LIB.cor)
+          + ';border:1.5px solid ' + _PED_LIB.cor + ';border-top:3px solid ' + _PED_LIB.cor
+          + ';border-radius:8px;padding:8px 18px;text-align:center;line-height:1.2;'
+          + 'flex:1 1 0;min-width:130px;max-width:' + _PED_MAXW + '">'
+          + '<div style="font-size:19px;font-weight:800">' + porMot[nm] + '</div>'
+          + '<div style="font-size:9px;font-weight:700;text-transform:uppercase;letter-spacing:.3px">'
+          + _cobEsc(nm) + '</div></div>';
+      }
+      esq += '<div style="margin-top:12px;padding-top:10px;border-top:1px dashed var(--brd)">'
+        + '<div style="font-size:10px;font-weight:700;color:var(--tx2);text-transform:uppercase;'
+        + 'letter-spacing:.4px;margin-bottom:7px">↳ ' + _cobEsc(_PED_LIB.nome)
+        + ' — motivos <span style="font-weight:600;text-transform:none;letter-spacing:0">('
+        + liberados.length + ' itens)</span></div>'
+        + '<div data-ped="linha-motivo" style="display:flex;gap:12px;flex-wrap:wrap">'
+        + htmlMot + '</div></div>';
+    } else {
+      _pedMotLista = [];
+    }
 
     // mesma ordem da aba PATEC: total primeiro, composição depois
     _pedSet('cards', '<div style="display:flex;gap:20px;flex-wrap:wrap;align-items:flex-start;padding-right:20px">'
@@ -81819,6 +81882,8 @@ function _pedDesenhar(){
   if (_pedStatusFiltro) lista = lista.filter(function(r){ return _cobIgual(_pedStatus(r), _pedStatusFiltro); });
   if (_pedFilaFiltro)   lista = lista.filter(function(r){ return _cobIgual(_pedFila(r), _pedFilaFiltro); });
   if (_pedLibFiltro)    lista = lista.filter(function(r){ return _pedLibTipo(r) === _pedLibFiltro; });
+  if (_pedMotFiltro)    lista = lista.filter(function(r){
+    return _pedLibTipo(r) === _PED_LIB.nome && _cobIgual(_pedLibMotivo(r), _pedMotFiltro); });
 
   var t = '<table><thead><tr>'
     + '<th>Analista</th><th>RC</th><th>Item RC</th><th>Status</th><th>Fila GOV</th><th>Liberado E&amp;P</th>'
@@ -81838,7 +81903,9 @@ function _pedDesenhar(){
           : '<span style="color:var(--tx2);font-size:10.5px">—</span>') + '</td>'
       + '<td>' + _cobEsc(String(r2.filaGov || '').trim() || '—') + '</td>'
       + '<td>' + (lib
-          ? '<span style="background:' + _PED_LIB.bg + ';color:' + _PED_LIB.cor + ';padding:2px 8px;border-radius:4px;font-size:10px;font-weight:700;white-space:nowrap">' + _cobEsc(String(r2.liberado).trim()) + '</span>'
+          ? '<span style="background:' + _PED_LIB.bg + ';color:' + _PED_LIB.cor
+            + ';padding:2px 8px;border-radius:4px;font-size:10px;font-weight:700;white-space:nowrap">'
+            + _cobEsc(String(r2.liberado).trim()) + '</span>'
           : (String(r2.liberado || '').trim()
               ? '<span style="color:var(--tx2);font-size:10.5px">' + _cobEsc(String(r2.liberado).trim()) + '</span>'
               : '—')) + '</td>'
@@ -81852,6 +81919,7 @@ function _pedDesenhar(){
   if (_pedStatusFiltro) legenda += ' — ' + _cobEsc(_pedStatusFiltro);
   if (_pedFilaFiltro)   legenda += ' — fila ' + _cobEsc(_pedFilaFiltro);
   if (_pedLibFiltro)    legenda += ' — ' + _cobEsc(_pedLibFiltro);
+  if (_pedMotFiltro)    legenda += ' — ' + _cobEsc(_pedMotFiltro);
   legenda += '. Clique num card para filtrar.';
 
   _pedSet('tabela', '<div class="tw" style="max-height:560px">' + t + '</div>'
@@ -81861,6 +81929,7 @@ function _pedDesenhar(){
 // ── Filtros ──
 function govPedidosLimparTudo(){
   _pedStatusFiltro = null; _pedFilaFiltro = null; _pedLibFiltro = null;
+  _pedMotFiltro = null;
   _pedDesenhar();
 }
 
@@ -81882,6 +81951,17 @@ function govPedidosFilaFiltrar(idx){
 
 function govPedidosLibFiltrar(idx){
   _pedLibFiltro = (idx === -1 || _pedLibFiltro === _PED_LIB.nome) ? null : _PED_LIB.nome;
+  // fechou o card dos liberados: o motivo escolhido vai junto
+  _pedMotFiltro = null;
+  _pedDesenhar();
+}
+
+// 2º nível do Liberado E&P: o motivo da liberação
+function govPedidosMotivoFiltrar(idx){
+  var novo = (idx === null || idx === -1 || _pedMotLista[idx] === undefined)
+    ? null : _pedMotLista[idx];
+  if (novo === _pedMotFiltro) novo = null;
+  _pedMotFiltro = novo;
   _pedDesenhar();
 }
 
