@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '17/12 11:40';
+var GTO_BUILD = '17/12 13:20';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -24967,9 +24967,20 @@ function prcSitFinal(l){
   // emitido, e a coluna Q18 da lista é que avisa.
   if (k === 'apto') {
     try {
-      var fora = prcCardFora(l);
+      var fora = prcCardFora(l, true);
       if (fora === 'naoemitir' && prcMotivos(l).join() === 'q18' && prcPedidoDe(l)) fora = '';
       if (fora) return { k:fora, fora:'', veioDe:veio || 'apto' };
+    } catch (e) {}
+  }
+  // ── E TAMBÉM NO VERIFICAR ID · SIM (17/12) ────────────────────
+  // André: "as regras da coluna G, H e I também devem ser aplicadas no
+  // card Verificar ID SIM." Faz sentido: não adianta mandar conferir
+  // material idêntico de uma RC que já foi concluída, eliminada ou que
+  // já virou pedido. A Q18 não entra aqui — lá o item ainda nem é apto.
+  if (k === 'idsim') {
+    try {
+      var foraV = prcCardFora(l, false);
+      if (foraV) return { k:foraV, fora:'', veioDe:'idsim' };
     } catch (e) {}
   }
   return { k:k, fora:'', veioDe:veio };
@@ -25340,9 +25351,10 @@ function prcRender(recado){
     +   '<br>A <strong>planilha de situação das RCs</strong> tira do apto, pela chave '
     +   'RC+item: <strong>conclusão X</strong> (coluna G) e <strong>eliminação X</strong> '
     +   '(coluna H) vão para o card <strong>Não emitir</strong>, junto com a Q18; '
-    +   '<strong>status de processamento B</strong> (coluna I) tem card próprio. Quando '
-    +   'mais de uma regra bate, o card é o do primeiro motivo e a coluna <strong>Motivo'
-    +   '</strong> mostra todos.'
+    +   '<strong>status de processamento B</strong> (coluna I) tem card próprio. As três '
+    +   'valem para o <strong>APTO</strong> e também para o <strong>Verificar ID · SIM'
+    +   '</strong> — a Q18 só tira item do apto. Quando mais de uma regra bate, o card é o '
+    +   'do primeiro motivo e a coluna <strong>Motivo</strong> mostra todos.'
     +   (_prcSit.chaves
         ? ' Situação lida de <strong>' + cpEsc(_prcSit.arquivo || 'arquivo sem nome')
           + '</strong>: ' + cpNum(_prcSit.chaves) + ' RC+item'
@@ -25718,8 +25730,11 @@ function prcMotivos(l){
 // Em que card a linha cai. O status B tem card próprio; conclusão X,
 // eliminação X e Q18 vão para o Não emitir. Quando mais de uma regra
 // bate, o card é o do primeiro motivo e a coluna Motivo mostra todos.
-function prcCardFora(l){
+function prcCardFora(l, comQ18){
   var m = prcMotivos(l);
+  // a Q18 só tira item do APTO. No Verificar ID · SIM valem apenas as
+  // três colunas da planilha de situação — 17/12, pedido dele.
+  if (!comQ18) m = m.filter(function(x){ return x !== 'q18'; });
   if (!m.length) return '';
   return (m[0] === 'statusB') ? 'statusb' : 'naoemitir';
 }
