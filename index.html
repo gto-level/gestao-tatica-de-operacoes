@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '17/12 13:20';
+var GTO_BUILD = '18/12 14:10';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -25053,12 +25053,35 @@ function prcQ18De(l){
 }
 // o desfecho de um apto, em uma palavra
 //   emitido > memorizado > não emitir (Q18) > falta emitir
+// 18/12 — André: "o eliminado precisa sair da soma do card apto, pois
+// a chance dele dar pedido é pequena, porém ele precisa entrar na
+// distribuição." Então ele vira um desfecho próprio: não conta no
+// número grande do APTO, mas continua no bolo e no script, com a
+// coluna de alerta para o comprador.
 function prcDesfecho(l){
   var st = prcPedStatusDe(l);
   if (st === 'emitido')    return 'emitido';
   if (st === 'memorizado') return 'memorizado';
+  if (prcElimDe(l))        return 'eliminado';
   if (prcQ18De(l))         return 'naoemitir';
   return 'falta';
+}
+
+// O pedido daquele item foi ELIMINADO — por duas fontes, que dizem a
+// mesma coisa de jeitos diferentes:
+//   medição do Controle de Pedidos → status do pedido "eliminado"
+//   planilha de situação das RCs   → COD_ELIMINACAO_ITEM_PEDIDO = L
+//                                    (ou SITUACAO "PEDIDO ELIMINADO")
+function prcElimDe(l){
+  try {
+    if (prcPedStatusDe(l) === 'eliminado')
+      return { fonte:'medição', ped:prcPedidoDe(l), item:'' };
+    var d = (typeof prcSitDe === 'function') ? prcSitDe(l) : null;
+    if (d && (prcSoLetras(d.el || '') === 'L'
+              || /PEDIDO ELIMINADO/i.test(String(d.st || ''))))
+      return { fonte:'situação', ped:d.p || '', item:d.ip || '' };
+  } catch (e) {}
+  return null;
 }
 
 var PRC_DOC = 'procureon_base';
@@ -25100,7 +25123,7 @@ function prcContar(){
   var r = { total:0, apto:0, naoemitir:0, statusb:0, idsim:0, idnao:0, fora:0,
             motivos:{}, porMotivo:{}, pros:{}, rcs:{},
             // o desfecho dos aptos, pela medição e pela Q18
-            emi:{ emitido:0, memorizado:0, naoemitir:0, falta:0 },
+            emi:{ emitido:0, memorizado:0, eliminado:0, naoemitir:0, falta:0 },
             migrados:0, concNao:0 };
   ((_prcBase && _prcBase.linhas) || []).forEach(function(l){
     r.total++;
@@ -25297,6 +25320,8 @@ function prcRender(recado){
         ? '<strong style="color:var(--vd)">' + cpNum(c.emi.emitido) + '</strong> emitido(s)'
           + (c.emi.memorizado ? ' · <strong style="color:' + CP_COR_MEM + '">'
               + cpNum(c.emi.memorizado) + '</strong> memorizado(s)' : '')
+          + (c.emi.eliminado ? ' · <strong style="color:var(--vm)">'
+              + cpNum(c.emi.eliminado) + '</strong> eliminado(s)' : '')
           + '<div style="margin-top:2px">de ' + cpNum(n) + ' aptos'
           + ((c.naoemitir + c.statusb)
               ? ' · ' + cpNum(c.naoemitir + c.statusb) + ' fora (não emitir e status B)'
@@ -25348,6 +25373,11 @@ function prcRender(recado){
     +   'de Pedidos pela chave RC+item, e o <strong>Q18</strong> vem do ID SAP do fornecedor '
     +   '(coluna G do relatório) contra a base do Montar base. Se o pedido já tiver sido '
     +   'emitido, o item fica no apto como emitido e a coluna Q18 é que avisa.'
+    +   '<br>O <strong>item com pedido eliminado</strong> sai da conta do número grande — '
+    +   'a chance de virar pedido é pequena —, mas <strong>continua na distribuição e no '
+    +   'script</strong>, com a coluna <strong>Item eliminado</strong> avisando o '
+    +   'comprador. Vale a medição (status do pedido) e a planilha de situação (coluna M, '
+    +   'COD_ELIMINACAO_ITEM_PEDIDO = L).'
     +   '<br>A <strong>planilha de situação das RCs</strong> tira do apto, pela chave '
     +   'RC+item: <strong>conclusão X</strong> (coluna G) e <strong>eliminação X</strong> '
     +   '(coluna H) vão para o card <strong>Não emitir</strong>, junto com a Q18; '
@@ -25417,6 +25447,7 @@ var PRC_COLS = [
   { t:'Pedido',      k:'_pedido',  w:'110px', so:'apto' },
   { t:'Q18',         k:'_q18',     w:'110px', so:'apto' },
   { t:'Comprador',   k:'_dono',    w:'120px', so:'dist' },
+  { t:'Item eliminado', k:'_elim',  w:'150px', so:'apto' },
   { t:'Motivo',      k:'_motivo',  w:'230px', so:'fora' },
   { t:'Situação',    k:'_sit',     w:'190px', so:'fora' },
   { t:'Aprovado em', k:'aprovEm',  w:'95px' },
@@ -25465,6 +25496,15 @@ function prcCelula(c, x, fnConc){
       + '<span style="font-weight:700;color:var(--vm)">🚫 ' + cpEsc(q) + '</span>'
       + '<div style="font-size:10px;color:var(--vm)">'
       + cpEsc(prcPedidoDe(x) ? 'pedido já emitido' : 'não emitir') + '</div></td>';
+  }
+  if (c.k === '_elim') {
+    var el = prcElimDe(x);
+    if (!el) return '<td style="color:var(--tx2)">—</td>';
+    return '<td style="font-size:10.5px;white-space:nowrap">'
+      + '<span style="font-weight:700;color:var(--vm)">⚠ eliminado</span>'
+      + '<div style="font-size:9.5px;color:var(--vm)">'
+      + cpEsc((el.ped ? el.ped + (el.item ? ' item ' + el.item : '') + ' · ' : '')
+          + el.fonte) + '</div></td>';
   }
   if (c.k === '_motivo') {
     var ms = prcMotivos(x);
@@ -25545,6 +25585,9 @@ function prcValorTxt(c, x){
     ? (prcPedidoDe(x) + (prcPedStatusDe(x) ? ' (' + prcPedStatusDe(x) + ')' : '')) : '';
   if (c.k === '_q18')    return prcQ18De(x) ? (prcQ18De(x) + ' — não emitir') : '';
   if (c.k === '_dono')   return prcDonoDe(x);
+  if (c.k === '_elim')   { var e1 = prcElimDe(x);
+    return e1 ? ('eliminado' + (e1.ped ? ' — ' + e1.ped
+      + (e1.item ? ' item ' + e1.item : '') : '') + ' (' + e1.fonte + ')') : ''; }
   if (c.k === '_motivo') return prcMotivos(x).map(function(m){
     return PRC_SIT_NOME[m] || m; }).join(' · ');
   if (c.k === '_sit')    { var ds = prcSitDe(x);
@@ -25594,8 +25637,14 @@ var PRC_SCRIPT_COLS = [
   ['CENTRO',             'centro']
 ];
 
+// O que vai para a equipe: o que falta emitir E o que teve o pedido
+// eliminado — este último não conta no número do card, mas continua na
+// mão do comprador, com o alerta na planilha.
 function prcScriptLinhas(){
-  return prcLinhasDo('apto').filter(function(x){ return prcDesfecho(x) === 'falta'; });
+  return prcLinhasDo('apto').filter(function(x){
+    var d = prcDesfecho(x);
+    return d === 'falta' || d === 'eliminado';
+  });
 }
 
 function prcScript(){
@@ -25695,7 +25744,7 @@ function prcSitLer(linhas, arquivo){
     out.lidas++;
     var reg = { c:prcSoLetras(o.conclusao), e:prcSoLetras(o.elimRc),
                 s:prcSoLetras(o.statusP), p:o.pedido || '', ip:o.itemPed || '',
-                st:o.situacao || '' };
+                el:prcSoLetras(o.elimItemPed), st:o.situacao || '' };
     if (reg.c === 'X') out.regras.conclusao++;
     if (reg.e === 'X') out.regras.elimRc++;
     if (reg.s === 'B') out.regras.statusB++;
@@ -25745,7 +25794,7 @@ async function prcSitGuardar(){
     var db = getDB(); if (!db) { r.erro = 'sem conexão com o Firebase'; return r; }
     var lista = Object.keys(_prcSit.itens || {}).map(function(k){
       var o = _prcSit.itens[k];
-      return { k:k, c:o.c, e:o.e, s:o.s, p:o.p, ip:o.ip, st:o.st }; });
+      return { k:k, c:o.c, e:o.e, s:o.s, p:o.p, ip:o.ip, el:o.el || '', st:o.st }; });
     var blocos = prcBlocosJson(lista);
     for (var i = 0; i < blocos.length; i++) {
       await db.collection('config').doc(PRC_SIT_BLOCOS + '_' + i).set({ t:blocos[i] });
@@ -25784,7 +25833,8 @@ async function prcSitCarregar(forcar){
       try {
         JSON.parse((p.data() || {}).t || '[]').forEach(function(o){
           if (o && o.k) itens[o.k] = { c:o.c || '', e:o.e || '', s:o.s || '',
-                                       p:o.p || '', ip:o.ip || '', st:o.st || '' };
+                                       p:o.p || '', ip:o.ip || '', el:o.el || '',
+                                       st:o.st || '' };
         });
       } catch (e) {}
     });
@@ -25948,6 +25998,21 @@ function prcDistRepartir(refazer){
 
 async function prcDistribuir(refazer){
   await prcDistCarregar();
+  // 18/12 — nada de distribuir calado sem a planilha de situação: foi o
+  // que deixou itens com status B caírem na mão da equipe
+  if (!_prcSit.chaves) {
+    var segue = true;
+    try {
+      segue = confirm('A planilha de SITUAÇÃO DAS RCs não está carregada.\n\n'
+        + 'Sem ela, conclusão X, eliminação X e status B não barram nada — itens que já '
+        + 'viraram pedido podem cair na mão da equipe.\n\nDistribuir assim mesmo?');
+    } catch (e) {}
+    if (!segue) {
+      prcRender('<span style="color:var(--am)">⚠ distribuição cancelada: suba a planilha '
+        + 'de situação das RCs primeiro.</span>');
+      return { ok:false, erro:'sem a planilha de situação' };
+    }
+  }
   var r = prcDistRepartir(!!refazer);
   if (!r.ok) { prcRender('<span style="color:var(--vm)">✗ ' + cpEsc(r.erro)
     + ' — cadastre a equipe na aba Distribuição do MAPA.</span>'); return r; }
@@ -26009,7 +26074,8 @@ function prcDistConta(){
   Object.keys(_prcDist.itens || {}).forEach(function(k){
     if (!vistos[k]) orf.push({ chave:k, nome:_prcDist.itens[k] });
   });
-  return { por:por, sem:sem, total:aptos.length, orfaos:orf };
+  var elim = aptos.filter(function(x){ return prcDesfecho(x) === 'eliminado'; }).length;
+  return { por:por, sem:sem, total:aptos.length, elim:elim, orfaos:orf };
 }
 
 async function prcDistLimparOrfaos(){
@@ -26074,13 +26140,19 @@ function prcScriptDe(nome){
 // COMPRADOR além da geral — assim dá para mandar o arquivo inteiro ou
 // recortar a aba de cada um. O botão 📜 Gerar script continua saindo
 // com as 12 colunas do modelo, sem coluna nenhuma a mais.
-var PRC_EQUIPE_COLS = [['COMPRADOR', '_dono']].concat(PRC_SCRIPT_COLS);
+var PRC_EQUIPE_COLS = [['COMPRADOR', '_dono'], ['ITEM ELIMINADO', '_elim']]
+  .concat(PRC_SCRIPT_COLS);
 
 function prcEquipeAoa(linhas){
   var aoa = [PRC_EQUIPE_COLS.map(function(c){ return c[0]; })];
   linhas.forEach(function(x){
     aoa.push(PRC_EQUIPE_COLS.map(function(c){
       if (c[1] === '_dono') return prcDonoDe(x) || '';
+      if (c[1] === '_elim') {
+        var el = prcElimDe(x);
+        return el ? ('ELIMINADO' + (el.ped ? ' — pedido ' + el.ped
+          + (el.item ? ' item ' + el.item : '') : '')) : '';
+      }
       var v = x[c[1]] || '';
       return (v === '—') ? '' : v;
     }));
@@ -26090,8 +26162,8 @@ function prcEquipeAoa(linhas){
 function _prcEquipeWs(linhas){
   var aoa = prcEquipeAoa(linhas);
   var ws = XLSX.utils.aoa_to_sheet(aoa);
-  ws['!cols'] = [{wch:16},{wch:16},{wch:13},{wch:16},{wch:14},{wch:44},{wch:18},
-                 {wch:34},{wch:14},{wch:12},{wch:12},{wch:18},{wch:10}];
+  ws['!cols'] = [{wch:16},{wch:30},{wch:16},{wch:13},{wch:16},{wch:14},{wch:44},
+                 {wch:18},{wch:34},{wch:14},{wch:12},{wch:12},{wch:18},{wch:10}];
   ws['!autofilter'] = { ref: XLSX.utils.encode_range({
     s:{ r:0, c:0 }, e:{ r:Math.max(1, aoa.length) - 1, c:PRC_EQUIPE_COLS.length - 1 } }) };
   return ws;
@@ -26108,18 +26180,23 @@ function _prcAbaNome(n, usados){
 
 // A aba com o relatório inteiro dos itens distribuídos.
 function _prcRelatorioWs(linhas){
-  var cab = ['COMPRADOR'].concat(PRC_CAMPOS.map(function(c){ return c[2][0]; }))
+  var cab = ['COMPRADOR', 'ITEM ELIMINADO']
+    .concat(PRC_CAMPOS.map(function(c){ return c[2][0]; }))
     .concat(['PEDIDO', 'STATUS DO PEDIDO', 'Q18']);
   var aoa = [cab];
   linhas.forEach(function(x){
-    aoa.push([prcDonoDe(x) || '']
+    var el = prcElimDe(x);
+    aoa.push([prcDonoDe(x) || '',
+      el ? ('ELIMINADO' + (el.ped ? ' — pedido ' + el.ped
+        + (el.item ? ' item ' + el.item : '') : '')) : '']
       .concat(PRC_CAMPOS.map(function(c){ return x[c[0]] || ''; }))
       .concat([prcPedidoDe(x), prcPedStatusDe(x), prcQ18De(x)]));
   });
   var ws = XLSX.utils.aoa_to_sheet(aoa);
   ws['!cols'] = cab.map(function(t, i){
-    return { wch: i === 0 ? 16 : (t === 'TEXTO_BREVE' || t === 'DESCRICAO_ITEM_FORNECEDOR'
-      ? 44 : (t === 'NOME_FORNECEDOR' ? 34 : 16)) }; });
+    return { wch: i === 0 ? 16 : (i === 1 ? 30
+      : (t === 'TEXTO_BREVE' || t === 'DESCRICAO_ITEM_FORNECEDOR' ? 44
+        : (t === 'NOME_FORNECEDOR' ? 34 : 16))) }; });
   ws['!autofilter'] = { ref: XLSX.utils.encode_range({
     s:{ r:0, c:0 }, e:{ r:Math.max(1, aoa.length) - 1, c:cab.length - 1 } }) };
   return ws;
@@ -26188,7 +26265,9 @@ function prcRenderDist(){
   var eq = rpdDistEquipe();
   var h = '<div class="cd" style="border-top:3px solid var(--az)">'
     + '<div class="cd-t" style="justify-content:space-between">'
-    +   '<span>⚖ Distribuição dos aptos — ' + cpNum(c.total) + ' item(ns) a emitir</span>'
+    +   '<span>⚖ Distribuição dos aptos — ' + cpNum(c.total) + ' item(ns) a emitir'
+    +     (c.elim ? ' <span style="font-weight:600;color:var(--vm)">(' + cpNum(c.elim)
+          + ' com pedido eliminado)</span>' : '') + '</span>'
     +   '<span style="display:flex;gap:8px">'
     +     '<button class="btn btn-p" onclick="prcDistribuir(false)">⚖ Distribuir o que falta'
     +       '</button>'
@@ -26200,11 +26279,39 @@ function prcRenderDist(){
     +   'A equipe é a mesma cadastrada na <strong>Distribuição do MAPA</strong>, repartida em '
     +   'partes iguais. Use <strong>−5</strong> e <strong>+5</strong> para ajustar; quem já '
     +   'tem dono não se mexe.'
-    +   '<br>Entra no bolo só o que <strong>dá para emitir</strong>: fora os que já têm '
-    +   'pedido emitido ou memorizado na medição e fora os <strong>impedidos na Q18</strong> '
-    +   '— os mesmos itens do script.'
+    +   '<br>Entra no bolo o que <strong>dá para emitir</strong>: fora os que já têm '
+    +   'pedido emitido ou memorizado na medição, fora os <strong>impedidos na Q18</strong> '
+    +   'e fora o que a planilha de situação barrou — os mesmos itens do script. O item com '
+    +   '<strong>pedido eliminado</strong> entra, mesmo não contando no número do card: '
+    +   'a planilha leva a coluna <strong>ITEM ELIMINADO</strong> para o comprador se ligar.'
     +   '<br>A repartição é <strong>por fornecedor</strong>: todas as RCs do mesmo ID SAP '
     +   'caem com o mesmo comprador, para a emissão sair de uma vez.'
+    + '</div>'
+    // 18/12 — o que está valendo na hora de distribuir, à vista: foi
+    // assim que itens com status B entraram num dia em que a planilha
+    // de situação não estava carregada na sessão
+    + '<div style="font-size:11.5px;line-height:1.8;margin-bottom:.6rem;'
+    +   'border-left:3px solid ' + (_prcSit.chaves ? 'var(--vd)' : 'var(--vm)')
+    +   ';padding-left:.6rem">'
+    +   (_prcSit.chaves
+        ? '✓ <strong>Situação das RCs</strong>: ' + cpEsc(_prcSit.arquivo || 'arquivo sem nome')
+          + ' — ' + cpNum(_prcSit.chaves) + ' RC+item'
+          + (_prcSit.atualizadoEm ? ', de '
+              + cpEsc(cpDataBR(String(_prcSit.atualizadoEm).slice(0, 10))) : '')
+          + ' · <strong>' + cpNum((_prcSit.regras || {}).statusB || 0) + '</strong> status B, '
+          + '<strong>' + cpNum((_prcSit.regras || {}).conclusao || 0) + '</strong> conclusão X, '
+          + '<strong>' + cpNum((_prcSit.regras || {}).elimRc || 0) + '</strong> eliminação X '
+          + 'estão barrando.'
+        : '<strong style="color:var(--vm)">⚠ A planilha de situação das RCs não está '
+          + 'carregada nesta sessão</strong> — conclusão X, eliminação X e status B '
+          + '<strong>não estão barrando nada</strong>, e itens que já viraram pedido podem '
+          + 'cair na mão da equipe. Suba-a aqui em cima antes de distribuir.')
+    +   (((typeof _rjPedIx !== 'undefined') && _rjPedIx && _rjPedIx.atualizadoEm)
+        ? '<br>✓ <strong>Medição</strong> de '
+          + cpEsc(cpDataBR(String(_rjPedIx.atualizadoEm).slice(0, 10)))
+          + ' — é dela que saem emitido, memorizado e eliminado.'
+        : '<br><strong style="color:var(--am)">⚠ Nenhuma medição lida nesta sessão</strong> '
+          + '— sem ela o dash não sabe quem já tem pedido emitido ou memorizado.')
     +   '<br><strong>👥 Planilha da equipe</strong> é o que você manda para eles: o mesmo '
     +   'modelo do script com a coluna <strong>COMPRADOR</strong> na frente, uma aba '
     +   '<strong>GERAL</strong>, uma aba <strong>RELATÓRIO COMPLETO</strong> com as 36 '
@@ -26312,6 +26419,8 @@ function prcExportar(){
       ['APTO', c.apto, 'material idêntico SIM e observações vazia, mais o que foi '
         + 'concluído como apto nos dois cards de verificar'],
       ['— falta emitir', c.emi.falta, 'sem pedido na medição e sem impedimento na Q18'],
+      ['— pedido eliminado', c.emi.eliminado, 'o pedido foi eliminado — fora da conta do '
+        + 'card, mas dentro da distribuição e do script'],
       ['— emitidos', c.emi.emitido, 'a medição do Controle de Pedidos já mostra o pedido'],
       ['— memorizados', c.emi.memorizado, 'pedido memorizado (status 2)'],
       ['NÃO EMITIR', c.naoemitir, 'conclusão X, eliminação X (planilha de situação) ou '
@@ -26814,6 +26923,8 @@ function gpHtmlProcureon(){
         ? '<strong style="color:var(--vd)">' + cpNum(c.emi.emitido) + '</strong> emitido(s)'
           + (c.emi.memorizado ? ' · <strong style="color:' + CP_COR_MEM + '">'
               + cpNum(c.emi.memorizado) + '</strong> memorizado(s)' : '')
+          + (c.emi.eliminado ? ' · <strong style="color:var(--vm)">'
+              + cpNum(c.emi.eliminado) + '</strong> eliminado(s)' : '')
           + '<div style="margin-top:2px">de ' + cpNum(n) + ' aptos'
           + ((c.naoemitir + c.statusb)
               ? ' · ' + cpNum(c.naoemitir + c.statusb) + ' fora (não emitir e status B)'
