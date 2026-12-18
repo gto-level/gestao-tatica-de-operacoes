@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '18/12 14:10';
+var GTO_BUILD = '18/12 17:00';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -14170,7 +14170,11 @@ function cpEstaFora(nome){
 function cpTotais(lista){
   var r = { memorizado:0, emitido:0, total:0, dentro:[], fora:[] };
   (lista || []).forEach(function(c){
-    var o = { nome:c.nome, memorizado:+c.memorizado||0, emitido:+c.emitido||0, total:+c.total||0 };
+    // o selo de origem (18/12) viaja junto: sem isto ele morria aqui e a
+    // tabela saía só com o nome
+    var o = { nome:c.nome, memorizado:+c.memorizado||0, emitido:+c.emitido||0,
+              total:+c.total||0,
+              org:(typeof cpOrigemDe === 'function') ? cpOrigemDe(c.org) : null };
     if (cpEstaFora(o.nome)) { r.fora.push(o); return; }
     r.dentro.push(o);
     r.memorizado += o.memorizado; r.emitido += o.emitido; r.total += o.total;
@@ -14921,7 +14925,10 @@ function cpLerMedicao(linhas, dataAlvo, cortarEliminados){
       // números.
       if (iRc !== -1 && r.itensFeitos.length < 20000) {
         r.itensFeitos.push({ rc:String(lb[iRc] == null ? '' : lb[iRc]).trim(),
-                             item:iIt === -1 ? '' : String(lb[iIt] == null ? '' : lb[iIt]).trim() });
+                             item:iIt === -1 ? '' : String(lb[iIt] == null ? '' : lb[iIt]).trim(),
+                             // 18/12 — o nome vai junto: é o que permite o
+                             // selo de origem por comprador
+                             quem:nomeB || '' });
       }
     }
   }
@@ -15034,6 +15041,134 @@ async function cpClassificarFeitos(med){
     });
   } catch (e) { console.warn('cpClassificarFeitos:', e); o.semBase = true; }
   return o;
+}
+
+// ══ O SELO DE ORIGEM DE CADA COMPRADOR (18/12) ═════════════════
+//
+// André: "gostaria de colocar aqui na frente um selo com a quantidade
+// dos pedidos — selo mapa (10), selo patec (2) dados do emitir pedido
+// patec, selo patec manual (1), selo procureon (15), selo reap (5)."
+//
+// A medição não diz de onde veio o pedido; quem diz é a chave RC+item,
+// confrontada com três bases, nesta ordem:
+//   1. o lote do Reaproveitamento  → reap
+//   2. a base do Procureon         → procureon
+//   3. o MAPA do dia               → emitir / PATEC / PATEC manual
+// O que não está em nenhuma delas entra como MAPA — é de lá que vem a
+// maior parte, e inventar uma sexta categoria para o resto só
+// confundiria. Quando uma base não está carregada, a tela diz.
+var CP_ORIGENS = [
+  { k:'mapa',      rot:'MAPA',   cor:'#3266AD', titulo:'veio do MAPA (Emitir pedido) ou não '
+    + 'está no reap, no Procureon nem nos cards de PATEC' },
+  { k:'patec',     rot:'PATEC',  cor:'var(--vd)', titulo:'MAPA · Emitir pedido PATEC' },
+  { k:'patecman',  rot:'PATEC manual', cor:'var(--az)',
+    titulo:'MAPA · Emitir pedido PATEC manual' },
+  { k:'procureon', rot:'Procureon', cor:'var(--azm)', titulo:'está na base do Procureon' },
+  { k:'reap',      rot:'Reap',   cor:'var(--vm)', titulo:'está no lote do Reaproveitamento' }
+];
+function cpOrigemVazia(){
+  var o = {};
+  CP_ORIGENS.forEach(function(x){ o[x.k] = 0; });
+  return o;
+}
+function cpOrigemDe(o){
+  var r = cpOrigemVazia();
+  if (o) CP_ORIGENS.forEach(function(x){ r[x.k] = Math.max(0, Math.round(+o[x.k] || 0)); });
+  return r;
+}
+// Os selos que aparecem na frente do nome, na Produção por comprador.
+// Selo com zero não aparece — poluir a linha com cinco zeros não ajuda
+// ninguém.
+function cpSelosOrigem(org){
+  var o = cpOrigemDe(org);
+  if (!cpOrigemTotal(o)) return '';
+  var h = '<span style="display:inline-flex;gap:4px;flex-wrap:wrap;margin-left:8px;'
+    + 'vertical-align:middle">';
+  CP_ORIGENS.forEach(function(x){
+    if (!o[x.k]) return;
+    h += '<span title="' + cpEsc(x.rot + ' — ' + x.titulo) + '"'
+      + ' style="display:inline-block;font-size:9.5px;font-weight:700;line-height:1.5;'
+      + 'padding:1px 7px;border-radius:999px;border:1px solid ' + x.cor + ';color:'
+      + x.cor + ';background:#fff;white-space:nowrap">'
+      + cpEsc(x.rot) + ' ' + cpNum(o[x.k]) + '</span>';
+  });
+  return h + '</span>';
+}
+
+function cpOrigemTotal(o){
+  var n = 0, r = cpOrigemDe(o);
+  CP_ORIGENS.forEach(function(x){ n += r[x.k]; });
+  return n;
+}
+
+// o MAPA de um dia, lido direto do Firebase — sem mexer no que a
+// Governança está mostrando
+async function cpMapaDoDia(data){
+  try {
+    var db = getDB(); if (!db) return null;
+    var doc = await db.collection(GP_COL).doc(data).get();
+    if (!doc || !doc.exists) return null;
+    return ((doc.data() || {}).itens) || [];
+  } catch (e) { console.warn('cpMapaDoDia:', e); return null; }
+}
+
+async function cpOrigemDosFeitos(med, data){
+  var r = { porNome:{}, total:cpOrigemVazia(), semBase:true,
+            temReap:false, temPrc:false, temMapa:false, n:0 };
+  try {
+    var itens = (med && med.itensFeitos) || [];
+    r.n = itens.length;
+    if (!r.n || typeof rpdChaveDe !== 'function') return r;
+    // as duas bases que o dash já usa para dividir o feito
+    if (typeof rpdCarregarBase === 'function'
+        && !(_rpdReap && _rpdReap.linhas && _rpdReap.linhas.length)) {
+      try { await rpdCarregarBase(); } catch (e1) {}
+    }
+    if (typeof prcCarregarBase === 'function'
+        && !(typeof _prcBase !== 'undefined' && _prcBase && _prcBase.linhas
+             && _prcBase.linhas.length)) {
+      try { await prcCarregarBase(); } catch (e2) {}
+    }
+    var setR = {};
+    ((_rpdReap && _rpdReap.linhas) || []).forEach(function(l){
+      if (l.chave) { setR[l.chave] = 1; r.temReap = true; } });
+    var setP = {};
+    try {
+      ((typeof _prcBase !== 'undefined' && _prcBase && _prcBase.linhas) || [])
+        .forEach(function(l){
+          var k = rpdChaveDe(l.rc, l.seq);
+          if (k) { setP[k] = 1; r.temPrc = true; }
+        });
+    } catch (e3) {}
+    // e o MAPA do dia, para separar PATEC e PATEC manual
+    var mapa = {};
+    var lista = await cpMapaDoDia(data);
+    if (!lista || !lista.length) {
+      // sem MAPA guardado naquele dia, vale o que a Governança já tem
+      try { lista = (typeof gpItens === 'function') ? gpItens() : []; } catch (e4) { lista = []; }
+    }
+    (lista || []).forEach(function(it){
+      var k = rpdChaveDe(it.rc, it.seq);
+      if (k && !mapa[k]) { mapa[k] = String(it.statusChave || ''); r.temMapa = true; }
+    });
+    r.semBase = !(r.temReap || r.temPrc || r.temMapa);
+    if (r.semBase) return r;
+    itens.forEach(function(i){
+      var ch = rpdChaveDe(i.rc, i.item);
+      var k;
+      if (ch && setR[ch])      k = 'reap';
+      else if (ch && setP[ch]) k = 'procureon';
+      else {
+        var st = ch ? (mapa[ch] || '') : '';
+        k = (st === 'patec') ? 'patec' : ((st === 'patecman') ? 'patecman' : 'mapa');
+      }
+      var nome = String(i.quem || '').trim() || '(sem comprador)';
+      if (!r.porNome[nome]) r.porNome[nome] = cpOrigemVazia();
+      r.porNome[nome][k]++;
+      r.total[k]++;
+    });
+  } catch (e) { console.warn('cpOrigemDosFeitos:', e); }
+  return r;
 }
 
 // ── upload ────────────────────────────────────────────────────────
@@ -15244,6 +15379,15 @@ async function cpHandleUpload(file){
     _cpDia.emitido     = tt.emitido;
     _cpDia.total       = tt.total;
     _cpDia.feitoDet    = await cpClassificarFeitos(med);
+    // 18/12 — o selo de origem de cada comprador, pela mesma chave
+    try {
+      var _org = await cpOrigemDosFeitos(med, data);
+      _cpDia.origemBases = { reap:_org.temReap, prc:_org.temPrc, mapa:_org.temMapa };
+      (_cpDia.compradores || []).forEach(function(c){
+        c.org = cpOrigemDe(_org.porNome[c.nome]
+          || _org.porNome[String(c.nome || '').trim()] || null);
+      });
+    } catch (e9) { console.warn('selo de origem:', e9); }
     _cpDia.outros      = med.outros;
     _cpDia.arquivo     = file.name;
     _cpDia.atualizadoEm = new Date().toISOString();
@@ -15337,6 +15481,7 @@ function cpDiaVazio(data){
            // o feito é do dia: nada a herdar do dia anterior
            feitoDet: cpFeitoDet(null),
            compradores:[], itensMem:[], memorizado:0, emitido:0, total:0, outros:0,
+           origemBases:null,
            arquivo:'', atualizadoEm:'', atualizadoPor:'' };
 }
 
@@ -15393,8 +15538,13 @@ async function cpSalvarDia(){
       feitoDet: cpFeitoDet(d.feitoDet),
       meta: +d.meta || 0,
       compradores: (d.compradores || []).map(function(c){
-        return { nome:c.nome, memorizado:+c.memorizado||0, emitido:+c.emitido||0, total:+c.total||0 };
+        return { nome:c.nome, memorizado:+c.memorizado||0, emitido:+c.emitido||0,
+                 total:+c.total||0,
+                 // 18/12 — o selo de origem vai junto; sem esta linha ele
+                 // ficava só na tela e sumia no F5
+                 org:cpOrigemDe(c.org) };
       }),
+      origemBases: d.origemBases || null,
       itensMem: (d.itensMem || []).slice(0, 5000).map(function(i){
         return { nome:String(i.nome||''), chave:String(i.chave||''), pedido:String(i.pedido||''),
                  rc:String(i.rc||''), item:String(i.item||'') };
@@ -15426,6 +15576,7 @@ async function cpCarregarDia(data){
                  possibilidades:+d.possibilidades||0, meta:+d.meta||0,
                  possDet:cpPossDet(d.possDet), feitoDet:cpFeitoDet(d.feitoDet),
                  compradores:d.compradores||[], itensMem:d.itensMem||[],
+                 origemBases:d.origemBases||null,
                  memorizado:+d.memorizado||0,
                  emitido:+d.emitido||0, total:+d.total||0, outros:+d.outros||0,
                  arquivo:d.arquivo||'', atualizadoEm:d.atualizadoEm||'', atualizadoPor:d.atualizadoPor||'' };
@@ -15692,7 +15843,7 @@ function cpRenderEquipe(){
       var t = +c.total || 0;
       var nomeJs = "'" + String(c.nome).replace(/\\/g,'\\\\').replace(/'/g,"\\'") + "'";
       h += '<tr>'
-        + '<td style="font-weight:600">' + cpEsc(c.nome) + '</td>'
+        + '<td style="font-weight:600">' + cpEsc(c.nome) + cpSelosOrigem(c.org) + '</td>'
         + '<td style="text-align:right">' + cpNum(c.memorizado) + '</td>'
         + '<td style="text-align:right">' + cpNum(c.emitido) + '</td>'
         + '<td style="text-align:right;font-weight:700">' + cpNum(t) + '</td>'
@@ -15703,11 +15854,46 @@ function cpRenderEquipe(){
         + '</td></tr>';
     });
 
-    h += '</tbody><tfoot><tr><td>Total da equipe</td>'
+    h += '</tbody><tfoot><tr><td>Total da equipe'
+      + cpSelosOrigem((function(){
+          var t = cpOrigemVazia();
+          tt.dentro.forEach(function(c){
+            var o = cpOrigemDe(c.org);
+            CP_ORIGENS.forEach(function(x){ t[x.k] += o[x.k]; });
+          });
+          return t;
+        })()) + '</td>'
       + '<td style="text-align:right">' + cpNum(tt.memorizado) + '</td>'
       + '<td style="text-align:right">' + cpNum(tt.emitido) + '</td>'
       + '<td style="text-align:right">' + cpNum(tot) + '</td>'
       + '<td style="text-align:right">100,0%</td><td></td><td></td></tr></tfoot></table></div>';
+
+    // a legenda dos selos: de onde vem cada um, e o que não deu para
+    // dividir porque a base não estava carregada
+    h += (function(){
+      var t = cpOrigemVazia(), tem = false;
+      tt.dentro.forEach(function(c){
+        var o = cpOrigemDe(c.org);
+        CP_ORIGENS.forEach(function(x){ t[x.k] += o[x.k]; if (o[x.k]) tem = true; });
+      });
+      var b = d.origemBases || null;
+      if (!tem && !b) return '';
+      var falta = [];
+      if (b && !b.reap) falta.push('o lote do Reaproveitamento');
+      if (b && !b.prc)  falta.push('a base do Procureon');
+      if (b && !b.mapa) falta.push('o MAPA do dia');
+      return '<div style="font-size:10.5px;color:var(--tx2);margin-top:8px;line-height:1.7">'
+        + 'Os selos dizem <strong>de onde veio cada pedido</strong>, pela chave RC+item: '
+        + '<strong>Reap</strong> (lote do reaproveitamento), <strong>Procureon</strong> '
+        + '(base do relatório), <strong>PATEC</strong> e <strong>PATEC manual</strong> '
+        + '(cards do MAPA do dia) e <strong>MAPA</strong> — o Emitir pedido e tudo o que '
+        + 'não está nas outras bases.'
+        + (falta.length
+            ? ' <span style="color:var(--am)">Na hora deste upload, ' + cpEsc(falta.join(' e '))
+              + ' não estava carregado, então esses pedidos caíram em MAPA.</span>'
+            : '')
+        + '</div>';
+    })();
 
     var nMem = cpItensMem().length;
     h += '<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px;flex-wrap:wrap">'
