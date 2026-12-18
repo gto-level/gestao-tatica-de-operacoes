@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '18/12 19:20';
+var GTO_BUILD = '18/12 21:00';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -3604,6 +3604,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--azm);box
           <div id="md-painel"></div>
           <div id="md-equipe"></div>
           <div id="md-lista"></div>
+          <div id="md-16k"></div>
         </div><!-- /cp-sub-mapa -->
 
         <!-- ══ STATUS B ═══════════════════════════════════════════ -->
@@ -33322,6 +33323,259 @@ function _ctrlHtml(r, dist, titulo, semDist){
   return h;
 }
 
+// ══ ABAIXO DE 16K E AINDA SEM PEDIDO (18/12) ═══════════════════
+//
+// André: "os itens que estão para pedido hoje, preciso de um
+// levantamento de tudo que está abaixo de 16k (valor do julgamento) e
+// que ainda não tem pedido vinculado, qual é o tipo de família (coluna
+// AC do MAPA) e com qual comprador o item foi distribuído — preciso
+// cobrar a equipe mais agilidade."
+//
+// Três fontes, nenhuma nova:
+//   a distribuição do dia  → quem está com o item
+//   o MAPA do dia          → valor do julgamento (VALOR_PEDIDO) e o
+//                            TIPO_FAMILIA (coluna AC)
+//   a medição              → quem já tem pedido, pela chave RC+item
+// O teto é o mesmo da distribuição (editável; padrão 16 mil), e só
+// entram as filas de emissão — negociar e abrir PATEC não são pedido.
+var _mk16 = null;
+
+function mk16Limite(){
+  try { return mdLimitePrio(); } catch (e) { return MD_LIMITE_PRIO; }
+}
+
+async function mk16Montar(data){
+  var r = { data:data, limite:mk16Limite(), linhas:[], porComprador:{}, porTipo:{},
+            semMapa:false, semDist:false, semMedicao:false, semValor:0,
+            total:0, comPedido:0, semPedido:0, acima:0 };
+  try {
+    var dist = await _ctrlDistSalva(data);
+    if (!dist || !((dist.res || {}).lista || []).length) { r.semDist = true; return r; }
+    var ix = await _ctrlIxMapa(data);
+    r.semMapa = !Object.keys(ix).length;
+    try {
+      if (typeof rjCarregarPedIx === 'function' && !(_rjPedIx && _rjPedIx.itens)) {
+        await rjCarregarPedIx();
+        if (typeof gpPedidoIxLimpar === 'function') gpPedidoIxLimpar();
+      }
+    } catch (e1) {}
+    r.semMedicao = !(typeof _rjPedIx !== 'undefined' && _rjPedIx && _rjPedIx.itens
+                     && Object.keys(_rjPedIx.itens).length);
+    ((dist.res || {}).lista || []).forEach(function(p){
+      (p.itens || []).forEach(function(i){
+        if (MD_EMISSAO.indexOf(i.statusChave) === -1) return;
+        var m = ix[String(i.rc || '') + '|' + String(i.seq || '')] || {};
+        var valor = +i.valor || +m.valor || 0;
+        r.total++;
+        if (!valor) { r.semValor++; return; }
+        if (valor > r.limite) { r.acima++; return; }
+        var ped = '';
+        try { ped = (typeof gpPedidoDe === 'function') ? (gpPedidoDe(i.rc, i.seq) || '') : ''; }
+        catch (e2) {}
+        var st = '';
+        try { st = (typeof gpPedidoStatusDe === 'function')
+          ? (gpPedidoStatusDe(i.rc, i.seq) || '') : ''; } catch (e3) {}
+        // pedido emitido ou memorizado = já andou. Eliminado não conta:
+        // o item continua precisando de pedido.
+        var feito = !!(ped && (st === 'emitido' || st === 'memorizado'));
+        if (feito) { r.comPedido++; return; }
+        r.semPedido++;
+        var tipo = String(m.tipo || i.tipo || '').trim() || '(sem tipo no MAPA)';
+        var l = { comprador:p.nome || '(sem comprador)', rc:i.rc, seq:i.seq,
+                  statusChave:i.statusChave, status:mdStatusNome(i.statusChave),
+                  valor:valor, tipo:tipo, seg:String(m.seg || '').trim(),
+                  texto:String(m.texto || '').trim(), nm:String(m.nm || '').trim(),
+                  forn:String(m.forn || '').trim(), sla:+i.sla || +m.sla || 0,
+                  pedido:ped, pedStatus:st };
+        r.linhas.push(l);
+        var pc = r.porComprador[l.comprador] || (r.porComprador[l.comprador] =
+          { nome:l.comprador, n:0, valor:0, tipos:{} });
+        pc.n++; pc.valor += valor;
+        pc.tipos[tipo] = (pc.tipos[tipo] || 0) + 1;
+        var pt = r.porTipo[tipo] || (r.porTipo[tipo] = { tipo:tipo, n:0, valor:0 });
+        pt.n++; pt.valor += valor;
+      });
+    });
+    r.linhas.sort(function(a, b){
+      return String(a.comprador).localeCompare(String(b.comprador))
+          || b.sla - a.sla || a.valor - b.valor;
+    });
+  } catch (e) { console.warn('mk16Montar:', e); }
+  return r;
+}
+
+function mk16Texto(r){
+  var cab = ['Comprador','RC','Item','Status','Valor do julgamento','Tipo de família',
+             'Segmento','SLA (dias)','NM','Texto breve','Fornecedor'];
+  return cab.join('\t') + '\n' + (r.linhas || []).map(function(l){
+    return [l.comprador, l.rc, l.seq, l.status, l.valor, l.tipo, l.seg, l.sla,
+            l.nm, l.texto, l.forn].join('\t');
+  }).join('\n');
+}
+async function mk16Copiar(){
+  if (!_mk16) return;
+  try {
+    await navigator.clipboard.writeText(mk16Texto(_mk16));
+    mk16Render('<span style="color:var(--vd)">✓ copiado.</span>');
+  } catch (e) {
+    mk16Render('<span style="color:var(--vm)">✗ o navegador bloqueou a cópia.</span>');
+  }
+}
+function mk16Excel(){
+  if (!_mk16 || !_mk16.linhas.length) { alert('Nada para exportar.'); return null; }
+  try {
+    var wb = XLSX.utils.book_new();
+    var aoa = [['Comprador','RC','Item','Status','Valor do julgamento','Tipo de família',
+                'Segmento','SLA (dias)','NM','Texto breve','Fornecedor']];
+    _mk16.linhas.forEach(function(l){
+      aoa.push([l.comprador, l.rc, l.seq, l.status, l.valor, l.tipo, l.seg, l.sla,
+                l.nm, l.texto, l.forn]);
+    });
+    var ws = XLSX.utils.aoa_to_sheet(aoa);
+    ws['!cols'] = [{wch:30},{wch:12},{wch:7},{wch:22},{wch:18},{wch:26},{wch:22},
+                   {wch:10},{wch:12},{wch:44},{wch:30}];
+    ws['!autofilter'] = { ref: XLSX.utils.encode_range({
+      s:{ r:0, c:0 }, e:{ r:Math.max(1, aoa.length) - 1, c:10 } }) };
+    XLSX.utils.book_append_sheet(wb, ws, 'Abaixo de 16k');
+    // e o resumo por comprador, que é o que vai para a cobrança
+    var res = [['Comprador','Itens abaixo do limite sem pedido','Valor somado'],
+      ];
+    Object.keys(_mk16.porComprador).sort(function(a, b){
+      return _mk16.porComprador[b].n - _mk16.porComprador[a].n; }).forEach(function(k){
+      var p = _mk16.porComprador[k];
+      res.push([p.nome, p.n, p.valor]);
+    });
+    res.push([]);
+    res.push(['Tipo de família','Itens','Valor somado']);
+    Object.keys(_mk16.porTipo).sort(function(a, b){
+      return _mk16.porTipo[b].n - _mk16.porTipo[a].n; }).forEach(function(k){
+      res.push([_mk16.porTipo[k].tipo, _mk16.porTipo[k].n, _mk16.porTipo[k].valor]);
+    });
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(res), 'Resumo');
+    var nome = 'Abaixo_de_' + Math.round(_mk16.limite / 1000) + 'k_sem_pedido_'
+      + String(_mk16.data || cpHojeISO()).replace(/-/g, '') + '.xlsx';
+    XLSX.writeFile(wb, nome, { compression:true });
+    return { arquivo:nome, n:_mk16.linhas.length };
+  } catch (e) {
+    alert('Não consegui exportar: ' + (e && e.message ? e.message : e));
+    return null;
+  }
+}
+
+async function mk16Abrir(){
+  var box = document.getElementById('md-16k');
+  if (box) box.innerHTML = '<div class="cd"><div style="font-size:12px;color:var(--tx2)">'
+    + '⏳ cruzando a distribuição, o MAPA e a medição...</div></div>';
+  _mk16 = await mk16Montar(mdDataSel());
+  mk16Render();
+}
+
+function mk16Render(recado){
+  var box = document.getElementById('md-16k');
+  if (!box) return;
+  var r = _mk16;
+  if (!r) {
+    box.innerHTML = '<div class="cd" style="border-top:3px solid var(--am)">'
+      + '<div class="cd-t" style="justify-content:space-between">'
+      +   '<span>⚡ Abaixo do limite e sem pedido</span>'
+      +   '<button class="btn btn-p" onclick="mk16Abrir()">🔎 Levantar</button></div>'
+      + '<div style="font-size:11.5px;color:var(--tx2);line-height:1.7">'
+      +   'Cruza a <strong>distribuição do dia</strong> com o <strong>MAPA</strong> (valor '
+      +   'do julgamento e tipo de família) e com a <strong>medição</strong>, e lista o que '
+      +   'está abaixo do limite e <strong>ainda sem pedido</strong> — com o comprador de '
+      +   'cada item. É o levantamento da cobrança.</div></div>';
+    return;
+  }
+  var lim = cpNum(r.limite);
+  var h = '<div class="cd" style="border-top:3px solid var(--am)">'
+    + '<div class="cd-t" style="justify-content:space-between">'
+    +   '<span>⚡ Abaixo de ' + lim + ' e sem pedido — ' + cpDataBR(r.data)
+    +     ' · <strong>' + cpNum(r.semPedido) + '</strong> item(ns)</span>'
+    +   '<span style="display:flex;gap:8px">'
+    +     '<button class="btn btn-s" onclick="mk16Abrir()">↻ Atualizar</button>'
+    +     (r.linhas.length
+        ? '<button class="btn btn-s" onclick="mk16Copiar()">📋 Copiar</button>'
+          + '<button class="btn btn-p" onclick="mk16Excel()">⬇ Baixar Excel</button>' : '')
+    +   '</span></div>';
+  if (r.semDist) {
+    return void (box.innerHTML = h + '<div style="font-size:12px;color:var(--am)">⚠ Nenhuma '
+      + 'distribuição guardada em ' + cpDataBR(r.data) + ' — é dela que sai o comprador de '
+      + 'cada item.</div></div>');
+  }
+  h += '<div style="font-size:11px;color:var(--tx2);line-height:1.8;margin-bottom:.7rem">'
+    + 'Dos <strong>' + cpNum(r.total) + '</strong> itens de emissão distribuídos em '
+    + cpDataBR(r.data) + ': <strong>' + cpNum(r.semPedido) + '</strong> estão <strong>abaixo '
+    + 'de ' + lim + '</strong> e ainda <strong>sem pedido</strong>; '
+    + cpNum(r.comPedido) + ' já têm pedido emitido ou memorizado e '
+    + cpNum(r.acima) + ' estão acima do limite'
+    + (r.semValor ? '; <span style="color:var(--am)">' + cpNum(r.semValor)
+        + ' sem VALOR_PEDIDO no MAPA, que ficam de fora da conta</span>' : '')
+    + '. O valor é o <strong>VALOR_PEDIDO</strong> e o tipo é o <strong>TIPO_FAMILIA</strong> '
+    + '(coluna AC) do MAPA; pedido <strong>eliminado</strong> conta como sem pedido.'
+    + (r.semMapa ? ' <span style="color:var(--am)">⚠ Sem o MAPA de ' + cpDataBR(r.data)
+        + ' guardado, o valor e o tipo saem só do que a distribuição gravou.</span>' : '')
+    + (r.semMedicao ? ' <span style="color:var(--am)">⚠ Nenhuma medição lida — sem ela todo '
+        + 'item aparece como sem pedido.</span>' : '')
+    + '</div>';
+  if (recado) h += '<div style="font-size:11.5px;margin-bottom:.5rem">' + recado + '</div>';
+  if (!r.linhas.length) {
+    return void (box.innerHTML = h + '<div style="font-size:12px;color:var(--vd)">✓ Nenhum '
+      + 'item abaixo de ' + lim + ' esperando pedido. A fila está limpa.</div></div>');
+  }
+  // o resumo da cobrança: por comprador e por tipo de família
+  var pc = Object.keys(r.porComprador).map(function(k){ return r.porComprador[k]; })
+    .sort(function(a, b){ return b.n - a.n || a.nome.localeCompare(b.nome); });
+  var pt = Object.keys(r.porTipo).map(function(k){ return r.porTipo[k]; })
+    .sort(function(a, b){ return b.n - a.n; });
+  h += '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:.7rem">'
+    + pc.map(function(p){
+        return '<div style="flex:1 1 170px;min-width:170px;border:1.5px solid var(--brd);'
+          + 'border-top:3px solid var(--am);border-radius:10px;padding:.5rem .7rem">'
+          + '<div style="font-size:10px;font-weight:700;color:var(--tx2);'
+          +   'text-transform:uppercase;letter-spacing:.3px">' + cpEsc(p.nome) + '</div>'
+          + '<div style="font-size:21px;font-weight:800;color:var(--am)">' + cpNum(p.n)
+          +   '</div>'
+          + '<div style="font-size:10px;color:var(--tx2)">'
+          + cpEsc(Object.keys(p.tipos).sort(function(a, b){ return p.tipos[b] - p.tipos[a]; })
+              .slice(0, 3).map(function(t){ return t + ' ' + p.tipos[t]; }).join(' · '))
+          + '</div></div>';
+      }).join('')
+    + '</div>'
+    + '<div style="font-size:11px;color:var(--tx2);margin-bottom:.6rem;line-height:1.7">'
+    +   '<strong>Por tipo de família:</strong> '
+    +   pt.map(function(t){
+          return cpEsc(t.tipo) + ' <strong>' + cpNum(t.n) + '</strong>'; }).join(' · ')
+    + '</div>'
+    + '<div style="overflow:auto;max-height:520px"><table class="tb"><thead><tr>'
+    + '<th>Comprador</th><th>RC</th><th>Item</th><th>Status</th>'
+    + '<th style="text-align:right">Valor</th><th>Tipo de família</th>'
+    + '<th style="text-align:right">SLA</th><th>Texto breve</th><th>Fornecedor</th>'
+    + '</tr></thead><tbody>';
+  r.linhas.slice(0, 600).forEach(function(l){
+    h += '<tr>'
+      + '<td style="font-size:10.5px;font-weight:600">' + cpEsc(l.comprador) + '</td>'
+      + '<td style="font-weight:600">' + cpEsc(l.rc) + '</td>'
+      + '<td>' + cpEsc(l.seq) + '</td>'
+      + '<td style="font-size:10.5px">' + cpEsc(l.status) + '</td>'
+      + '<td style="text-align:right;font-weight:600">' + mdDinheiro(l.valor) + '</td>'
+      + '<td style="font-size:10.5px">' + cpEsc(l.tipo) + '</td>'
+      + '<td style="text-align:right;font-size:10.5px'
+      +   (l.sla > MD_SLA_ALERTA ? ';color:var(--vm);font-weight:700' : '') + '">'
+      +   cpNum(l.sla) + '</td>'
+      + '<td style="max-width:260px;font-size:10.5px">'
+      +   cpEsc(String(l.texto).slice(0, 54)) + '</td>'
+      + '<td style="max-width:200px;font-size:10.5px">'
+      +   cpEsc(String(l.forn).slice(0, 32)) + '</td>'
+      + '</tr>';
+  });
+  h += '</tbody></table></div>'
+    + (r.linhas.length > 600
+        ? '<div style="font-size:11px;color:var(--am);margin-top:5px">Mostrando os 600 '
+          + 'primeiros de ' + cpNum(r.linhas.length) + ' — o Copiar e o Excel levam todos.'
+          + '</div>' : '');
+  box.innerHTML = h + '</div>';
+}
+
 // ── abrir PATEC ───────────────────────────────────────────────────
 var _ctpDados = null;
 function ctpDataSel(){
@@ -42403,11 +42657,15 @@ async function mdAbrir(){
   mdPintarAtividades();
   await mdCarregarDia(mdDataSel());
   mdRender();
+  // o levantamento dos abaixo do limite nasce com o convite; o
+  // cruzamento só roda quando ele pede, que é leitura de três bases
+  try { _mk16 = null; mk16Render(); } catch (e) {}
 }
 
 async function mdTrocarData(){
   await mdCarregarDia(mdDataSel());
   mdRender();
+  try { _mk16 = null; mk16Render(); } catch (e) {}
 }
 
 function mdPintarCfg(){
