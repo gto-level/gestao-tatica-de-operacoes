@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '18/12 21:00';
+var GTO_BUILD = '18/12 22:10';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -25916,8 +25916,20 @@ var _prcSit = { itens:{}, arquivo:'', lidas:0, chaves:0, atualizadoEm:'',
                 atualizadoPor:'', porLetra:[], carregado:false,
                 regras:{ conclusao:0, elimRc:0, statusB:0 } };
 
+// 18/12 — BUG que deixou a planilha de situação sem efeito nenhum.
+// O export de um dia vem com a RC e o item em NÚMERO ("36565400", "10")
+// e no outro vem com ZEROS À ESQUERDA ("0036565400", "00150"). A chave
+// era montada com o texto cru, então no segundo caso ela NUNCA batia
+// com o relatório do Procureon — e conclusão X, eliminação X e status B
+// não barravam nada, em silêncio. Agora os dois lados são normalizados,
+// do mesmo jeito que o índice da medição já fazia.
 function prcSitChave(rc, item){
-  return prcTxt(rc).replace(/\.0+$/, '') + '|' + prcTxt(item).replace(/\.0+$/, '');
+  var n = function(v){
+    var t = prcTxt(v).replace(/^["']+|["']+$/g, '').trim().replace(/\.0+$/, '');
+    if (/^\d+$/.test(t)) t = t.replace(/^0+(?=\d)/, '');
+    return t;
+  };
+  return n(rc) + '|' + n(item);
 }
 function prcSitLer(linhas, arquivo){
   var h = _rpdCabLinha(linhas);
