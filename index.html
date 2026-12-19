@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '19/12 19:30';
+var GTO_BUILD = '19/12 20:40';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -15825,9 +15825,11 @@ function medRender(){
     var ap = medAproveita(c);
     var P = +_medPrev.total || 0;
     var pctPrev = (+_medPrev.pct || 0) / 100;
-    var nReal = Math.round(P * ap.pct);
-    var nPrev = Math.round(P * pctPrev);
-    var gap = nPrev - nReal;
+    var nReal = Math.round(P * ap.pct);     // a projeção com o % de hoje
+    var nPrev = Math.round(P * pctPrev);    // e com o % que ele quer
+    // o que foi feito é o que JÁ FOI LIBERADO no filtro
+    var gReal = ap.lib - nReal;
+    var gPrev = ap.lib - nPrev;
     var cxt = function(rot, val, sub, cor){
       return '<div style="flex:1 1 190px;min-width:190px;border:1.5px solid var(--brd);'
         + 'border-top:3px solid ' + cor + ';border-radius:10px;padding:.6rem .8rem;'
@@ -15871,26 +15873,34 @@ function medRender(){
       +   '</div>'
       +   '<div style="font-size:10px;color:var(--tx2);margin-top:6px;line-height:1.6">'
       +     'O total que você espera medir e o aproveitamento que quer alcançar.'
+      +     (P ? '<br>Projeção: <strong>' + cpNum(nReal) + '</strong> liberados no '
+            + 'aproveitamento de hoje (' + cpPctTxt(ap.pct) + ')'
+            + (pctPrev ? ' · <strong>' + cpNum(nPrev) + '</strong> no '
+                + cpPctTxt(pctPrev) + ' previsto' : '') + '.' : '')
       +   '</div>'
       + '</div>'
-      // as duas análises
-      + cxt('REAL · ' + cpPctTxt(ap.pct),
-          P ? cpNum(nReal) : '—',
-          P ? 'com o aproveitamento de hoje, de <strong>' + cpNum(P) + '</strong> previstos'
-            : 'informe o total previsto ao lado', '#1F4E9C')
-      + cxt('PREVISTO · ' + cpPctTxt(pctPrev),
-          (P && pctPrev) ? cpNum(nPrev) : '—',
-          (P && pctPrev) ? 'com o % que você quer, de <strong>' + cpNum(P)
-              + '</strong> previstos'
-            : 'informe o % previsto ao lado', 'var(--vd)')
-      + cxt('GAP PREVISTO',
-          (P && pctPrev) ? ((gap >= 0 ? '+' : '−') + cpNum(Math.abs(gap))) : '—',
+      // ── OS DOIS GAPS (19/12) ──────────────────────────────────
+      // André: "a conta do gap: 2700 menos o que foi feito. Se o que
+      // for feito estiver acima da projeção o valor fica positivo (em
+      // verde); se estiver abaixo da projeção, negativo."
+      // Então cada card compara o que JÁ FOI LIBERADO com a projeção
+      // dele: GAP = liberados − (total previsto × %). Acima da
+      // projeção, verde e com sinal de mais; abaixo, vermelho.
+      + cxt('GAP REAL · ' + cpPctTxt(ap.pct),
+          P ? ((gReal >= 0 ? '+' : '−') + cpNum(Math.abs(gReal))) : '—',
+          P ? '<strong>' + cpNum(ap.lib) + '</strong> liberados contra a projeção de '
+              + '<strong>' + cpNum(nReal) + '</strong> (' + cpNum(P) + ' × '
+              + cpPctTxt(ap.pct) + ')'
+            : 'informe o total previsto ao lado',
+          P ? (gReal >= 0 ? 'var(--vd)' : 'var(--vm)') : 'var(--tx2)')
+      + cxt('GAP PREVISTO · ' + cpPctTxt(pctPrev),
+          (P && pctPrev) ? ((gPrev >= 0 ? '+' : '−') + cpNum(Math.abs(gPrev))) : '—',
           (P && pctPrev)
-            ? (gap >= 0
-                ? 'pedidos a mais que o real — ' + cpPctTxt(pctPrev - ap.pct) + ' de ganho'
-                : 'pedidos a menos que o real — ' + cpPctTxt(ap.pct - pctPrev) + ' abaixo')
-            : 'preencha os dois campos',
-          (P && pctPrev) ? (gap >= 0 ? 'var(--vd)' : 'var(--vm)') : 'var(--tx2)')
+            ? '<strong>' + cpNum(ap.lib) + '</strong> liberados contra a projeção de '
+              + '<strong>' + cpNum(nPrev) + '</strong> (' + cpNum(P) + ' × '
+              + cpPctTxt(pctPrev) + ')'
+            : 'informe o % previsto ao lado',
+          (P && pctPrev) ? (gPrev >= 0 ? 'var(--vd)' : 'var(--vm)') : 'var(--tx2)')
       + '</div>';
   })();
 
