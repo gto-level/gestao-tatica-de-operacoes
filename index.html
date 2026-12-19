@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '19/12 12:30';
+var GTO_BUILD = '19/12 16:20';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -15294,7 +15294,10 @@ async function medClassificar(itens){
     // o MAPA: o índice acumulado, que cresce a cada MAPA subido
     try {
       var ixm = await medIxMapaCarregar();
-      Object.keys(ixm || {}).forEach(function(k){ mapa[k] = ixm[k]; r.bases.mapa = true; });
+      Object.keys(ixm || {}).forEach(function(k){
+        if (k.charAt(0) === '_') return;
+        mapa[k] = ixm[k]; r.bases.mapa = true;
+      });
     } catch (e4) {}
     (itens || []).forEach(function(i){
       var ch = rpdChaveDe(i.r, i.i);
@@ -15343,13 +15346,58 @@ async function medIxMapaCarregar(forcar){
           if (c[0]) ix[c[0]] = c[1] || '';
         });
       });
-      _medIxMapa = ix; _medIxMapa._em = D.atualizadoEm || '';
-      _medIxMapa._n = Object.keys(ix).length;
+      // o tamanho ANTES de pendurar os campos de controle, senão eles
+      // mesmos entrariam na conta
+      var _qt = Object.keys(ix).length;
+      _medIxMapa = ix;
+      Object.defineProperty(_medIxMapa, '_em', { value:D.atualizadoEm || '',
+        enumerable:false, configurable:true });
+      Object.defineProperty(_medIxMapa, '_n', { value:_qt,
+        enumerable:false, configurable:true });
       return ix;
     }
   } catch (e) { console.warn('medIxMapaCarregar:', e); }
   _medIxMapa = ix;
   return ix;
+}
+
+// ── SEMEAR O ÍNDICE COM OS MAPAS JÁ GUARDADOS (19/12) ──────────
+// André: "os dados do PATEC também estão no dash; por que os dados do
+// pedido MAPA saem e os do PATEC não, sendo que a base é a mesma?"
+// Porque o índice nascia vazio e só crescia do próximo MAPA em diante.
+// Mas os MAPAs de cada dia estão gravados em governanca_mapa desde
+// sempre — então dá para semear o índice com eles, e é o que isto faz.
+// Anda para trás a partir de hoje, dia a dia, e soma tudo que achar.
+async function medIxMapaSemear(dias, aviso){
+  var r = { ok:false, dias:0, docs:0, chaves:0, erro:'' };
+  try {
+    var db = getDB(); if (!db) { r.erro = 'sem conexão com a base'; return r; }
+    var n = Math.max(1, Math.min(365, Math.round(+dias || 30)));
+    var itens = [], d = new Date(cpHojeISO() + 'T12:00:00');
+    for (var i = 0; i < n; i++) {
+      var iso = d.toISOString().slice(0, 10);
+      if (aviso) aviso('⏳ lendo o MAPA de ' + cpDataBR(iso) + ' (' + (i + 1) + ' de ' + n + ')...');
+      try {
+        var doc = await db.collection(GP_COL).doc(iso).get();
+        if (doc && doc.exists) {
+          var lista = (doc.data() || {}).itens || [];
+          if (lista.length) { r.docs++; itens = itens.concat(lista); }
+        }
+      } catch (e1) { console.warn('medIxMapaSemear/' + iso + ':', e1); }
+      d.setDate(d.getDate() - 1);
+      r.dias++;
+    }
+    if (!itens.length) { r.erro = 'nenhum MAPA guardado nestes ' + n + ' dias'; return r; }
+    // o mais NOVO manda: a lista vem de hoje para trás, e o somar
+    // sobrescreve — então inverto para o dia mais recente ficar por último
+    var res = await medIxMapaSomar(itens.reverse());
+    r.ok = !!res;
+    r.chaves = (res && res.total) || 0;
+  } catch (e) {
+    r.erro = String((e && (e.message || e.code)) || e);
+    console.warn('medIxMapaSemear:', e);
+  }
+  return r;
 }
 
 // Chamado quando um MAPA entra: acrescenta as chaves novas e atualiza o
@@ -15368,7 +15416,7 @@ async function medIxMapaSomar(itens){
       if (ix[k] === undefined) novas++;
       ix[k] = st;
     });
-    var chaves = Object.keys(ix).filter(function(k){ return k.indexOf('_') !== 0; });
+    var chaves = Object.keys(ix).filter(function(k){ return k.charAt(0) !== '_'; });
     // teto: se passar, saem as mais antigas da lista (ordem de inserção)
     if (chaves.length > MED_IXM_MAX) chaves = chaves.slice(chaves.length - MED_IXM_MAX);
     var txt = chaves.map(function(k){ return k + ',' + (ix[k] || ''); }).join('\n');
@@ -15476,13 +15524,18 @@ function medPeriodo(dias){
   medFiltrar();
 }
 
-function medLinhas(){
+// 19/12 — André: "ao clicar em um card, os outros não podem ficar
+// zerados; só preciso abrir os dados do card, mas o restante pode
+// ficar com os valores de cada comprador, conforme filtro."
+// Então o filtro de ORIGEM vale só para a LISTA de baixo. Os cards e a
+// tabela por comprador respondem ao período e ao comprador, e nada mais.
+function medLinhas(comOrigem){
   var ini = _medIni, fim = _medFim, quem = cpNormNome(_medQuem || '');
   return (_med.itens || []).filter(function(i){
     if (ini && i.d < ini) return false;
     if (fim && i.d > fim) return false;
     if (quem && cpNormNome(i.q) !== quem) return false;
-    if (_medOrigem && i.o !== _medOrigem) return false;
+    if (comOrigem && _medOrigem && i.o !== _medOrigem) return false;
     return true;
   });
 }
@@ -15512,6 +15565,7 @@ async function medAbrir(){
     box.innerHTML = '<div class="cd"><div style="font-size:12px;color:var(--tx2)">'
       + '⏳ buscando a medição guardada...</div></div>';
   await medCarregar();
+  try { await medIxMapaCarregar(); } catch (e) {}
   var a = document.getElementById('med-ini'), b = document.getElementById('med-fim');
   if (a && !a.value) {
     var d = new Date(cpHojeISO() + 'T12:00:00'); d.setDate(d.getDate() - 29);
@@ -15535,16 +15589,20 @@ function medRender(){
       + '</div></div>';
     return;
   }
-  var l = medLinhas(), c = medConta(l);
+  var l = medLinhas(), c = medConta(l);     // período + comprador: é o que os cards contam
+  var lista = medLinhas(true);              // e a lista de baixo, também pela origem
   var quemTodos = {};
   (_med.itens || []).forEach(function(i){ quemTodos[i.q || '(sem comprador)'] = 1; });
   var nomes = Object.keys(quemTodos).sort();
   var b = _med.bases || {};
+  var ixN = (_medIxMapa && _medIxMapa._n) || 0;
   var h = '<div class="cd" style="border-top:3px solid var(--azm)">'
     + '<div class="cd-t" style="justify-content:space-between">'
-    +   '<span>📏 Medição — ' + cpNum(c.total) + ' pedido(s) no filtro</span>'
+    +   '<span>📏 Medição — ' + cpNum(c.total) + ' pedido(s) no filtro'
+    +     (_medOrigem ? ' · <span style="font-weight:600">' + cpNum(lista.length) + ' em '
+          + cpEsc(medOrigemRot(_medOrigem)) + '</span>' : '') + '</span>'
     +   '<span style="display:flex;gap:8px">'
-    +     (l.length ? '<button class="btn btn-s" onclick="medCopiar()">📋 Copiar</button>'
+    +     (lista.length ? '<button class="btn btn-s" onclick="medCopiar()">📋 Copiar</button>'
           + '<button class="btn btn-p" onclick="medExcel()">⬇ Baixar Excel</button>' : '')
     +   '</span></div>'
     + '<div style="display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end;'
@@ -15590,14 +15648,31 @@ function medRender(){
     +   'A <strong>origem</strong> sai da chave RC+item: lote do Reap, base do Procureon '
     +   'e MAPA (emitir, PATEC, PATEC manual); o que não está em base nenhuma conta como '
     +   'MAPA.'
-    +   ((b && (b.reap === false || b.prc === false || b.mapa === false))
+    +   ((b && (b.reap === false || b.prc === false))
         ? ' <span style="color:var(--am)">⚠ Na hora deste upload, '
           + cpEsc([(b.reap === false ? 'o lote do Reap' : ''),
-                   (b.prc === false ? 'a base do Procureon' : ''),
-                   (b.mapa === false ? 'o índice do MAPA' : '')]
+                   (b.prc === false ? 'a base do Procureon' : '')]
                    .filter(Boolean).join(' e '))
           + ' não estava carregado — esses pedidos caíram em MAPA.</span>'
         : '')
+    + '</div>'
+    // ── o índice do MAPA, que é quem sabe PATEC e PATEC manual ──
+    + '<div style="font-size:10.5px;line-height:1.8;margin-bottom:.8rem;border-left:3px solid '
+    +   (ixN ? 'var(--vd)' : 'var(--am)') + ';padding-left:.6rem">'
+    +   (ixN
+        ? '✓ <strong>Índice do MAPA</strong>: ' + cpNum(ixN) + ' RC+item conhecidos — é ele '
+          + 'que separa <strong>PATEC</strong> e <strong>PATEC manual</strong> do MAPA. '
+          + 'Ele cresce sozinho a cada MAPA que você sobe.'
+        : '<strong style="color:var(--am)">⚠ O índice do MAPA está vazio</strong> — por isso '
+          + 'PATEC e PATEC manual aparecem zerados e tudo cai em <strong>Pedidos MAPA</strong>. '
+          + 'Os MAPAs de cada dia estão guardados no dash: clique abaixo para ler os que já '
+          + 'existem e encher o índice de uma vez.')
+    +   ' <span style="display:inline-flex;gap:6px;margin-left:6px">'
+    +     '<button class="btn btn-s" onclick="medSemear(30)">📥 Ler MAPAs · 30 dias</button>'
+    +     '<button class="btn btn-s" onclick="medSemear(90)">90 dias</button>'
+    +     '<button class="btn btn-s" onclick="medSemear(180)">180 dias</button>'
+    +   '</span>'
+    +   '<span id="med-semear" style="margin-left:8px"></span>'
     + '</div>';
 
   // ── os cards por origem, com a quebra do farol ───────────────
@@ -15621,6 +15696,33 @@ function medRender(){
           + '</div></div>';
       }).join('')
     + '</div>';
+
+  // ── a prova de que nada é contado duas vezes (19/12) ────────
+  // André: "preciso saber também se nenhum dado está se repetindo em
+  // mais de um card." Cada pedido tem UMA origem só, então a soma dos
+  // cinco cards tem de dar o total — e isso fica à vista, conferido na
+  // tela, não só prometido aqui.
+  h += (function(){
+    var soma = 0;
+    MED_ORIGENS.forEach(function(x){ soma += (c.porOrigem[x.k] || {}).n || 0; });
+    var vistos = {}, rep = 0;
+    l.forEach(function(i){
+      var k = i.p + '|' + i.r + '|' + i.i;
+      if (vistos[k]) rep++; else vistos[k] = 1;
+    });
+    return '<div style="font-size:10.5px;line-height:1.8;margin-bottom:.8rem;'
+      + 'color:var(--tx2)">'
+      + (soma === c.total
+          ? '✓ <strong>' + cpNum(soma) + '</strong> = a soma dos cinco cards é igual ao '
+            + 'total do filtro: cada pedido entra em <strong>um card só</strong>.'
+          : '<span style="color:var(--vm)">⚠ a soma dos cards (' + cpNum(soma) + ') está '
+            + 'diferente do total (' + cpNum(c.total) + ')</span>')
+      + (rep
+          ? ' <span style="color:var(--am)">⚠ ' + cpNum(rep) + ' linha(s) repetem o mesmo '
+            + 'pedido+RC+item na medição.</span>'
+          : ' Nenhum pedido+RC+item aparece duas vezes.')
+      + '</div>';
+  })();
 
   // ── a visão por comprador ────────────────────────────────────
   var pq = Object.keys(c.porQuem).map(function(k){ return c.porQuem[k]; })
@@ -15663,16 +15765,18 @@ function medRender(){
   }
 
   // ── a lista ──────────────────────────────────────────────────
-  if (!l.length) {
+  if (!lista.length) {
     h += '<div style="font-size:12px;color:var(--tx2)">Nenhum pedido neste filtro.</div>';
   } else {
     h += '<div style="font-size:12px;font-weight:700;color:var(--tx);margin-bottom:.4rem">'
       + '📄 Pedidos ' + (_medOrigem ? '· ' + cpEsc(medOrigemRot(_medOrigem)) + ' ' : '')
-      + '— ' + cpNum(l.length) + '</div>'
+      + '— ' + cpNum(lista.length)
+      + (_medOrigem ? ' <span style="font-weight:500;color:var(--tx2)">(clique no card de '
+          + 'novo para ver todos)</span>' : '') + '</div>'
       + '<div style="overflow:auto;max-height:520px"><table class="tb"><thead><tr>'
       + '<th>Comprador</th><th>RC</th><th>Item da RC</th><th>Nº do Pedido</th>'
       + '<th>Criado em</th><th>Origem</th><th>Farol</th></tr></thead><tbody>';
-    l.slice(0, MED_LISTA_MAX).forEach(function(i){
+    lista.slice(0, MED_LISTA_MAX).forEach(function(i){
       var cor = (i.f === 'lib') ? '#1F4E9C' : (i.f === 'aguard' ? '#E8A33D'
         : (i.f === 'rej' ? '#D93025' : '#9AA3AE'));
       h += '<tr>'
@@ -15687,12 +15791,40 @@ function medRender(){
         +   cpEsc(medFarolRot(i.f)) + '</td></tr>';
     });
     h += '</tbody></table></div>'
-      + (l.length > MED_LISTA_MAX
+      + (lista.length > MED_LISTA_MAX
           ? '<div style="font-size:11px;color:var(--am);margin-top:5px">Mostrando os '
-            + cpNum(MED_LISTA_MAX) + ' primeiros de ' + cpNum(l.length)
+            + cpNum(MED_LISTA_MAX) + ' primeiros de ' + cpNum(lista.length)
             + ' — o Copiar e o Excel levam todos.</div>' : '');
   }
   box.innerHTML = h + '</div>';
+}
+
+// Lê os MAPAs guardados, enche o índice e RECLASSIFICA a medição que
+// já está na tela — sem precisar subir a medição de novo.
+async function medSemear(dias){
+  var el = document.getElementById('med-semear');
+  var diz = function(t){ if (el) el.innerHTML = t; };
+  diz('<span style="color:var(--tx2)">⏳ começando...</span>');
+  var r = await medIxMapaSemear(dias, diz);
+  if (!r.ok) {
+    diz('<span style="color:var(--vm)">✗ ' + cpEsc(r.erro || 'não consegui') + '</span>');
+    return r;
+  }
+  diz('<span style="color:var(--tx2)">⏳ reclassificando a medição...</span>');
+  _medIxMapa = null;
+  try {
+    var cls = await medClassificar(_med.itens || []);
+    _med.bases = cls.bases;
+    // o que mudou vai para a base, senão o F5 traz a classificação velha
+    await medGuardar(_med.itens || [], _med.arquivo || '', cls.bases);
+  } catch (e) { console.warn('medSemear/classificar:', e); }
+  await medIxMapaCarregar(true);
+  medRender();
+  var el2 = document.getElementById('med-semear');
+  if (el2) el2.innerHTML = '<span style="color:var(--vd)">✓ ' + cpNum(r.docs)
+    + ' MAPA(s) lidos em ' + cpNum(r.dias) + ' dias · ' + cpNum(r.chaves)
+    + ' RC+item no índice.</span>';
+  return r;
 }
 
 function medSoComprador(nome){
@@ -15703,7 +15835,7 @@ function medSoComprador(nome){
 }
 
 function medTxt(){
-  var l = medLinhas();
+  var l = medLinhas(true);
   var cab = ['Comprador','RC','Item da RC','Nº do Pedido','Criado em','Origem','Farol'];
   return cab.join('\t') + '\n' + l.map(function(i){
     return [i.q, i.r, i.i, i.p, cpDataBR(i.d),
@@ -15716,9 +15848,9 @@ async function medCopiar(){
 }
 function medExcel(){
   try {
-    var l = medLinhas();
+    var l = medLinhas(true);
     if (!l.length) { alert('Nada no filtro.'); return null; }
-    var c = medConta(l);
+    var c = medConta(medLinhas());   // o resumo por comprador é do período inteiro
     var wb = XLSX.utils.book_new();
     var aoa = [['Comprador','RC','Item da RC','Nº do Pedido','Criado em','1ª liberação',
                 'Origem','Farol']];
@@ -15884,6 +16016,20 @@ async function cpHandleUpload(file){
     await _guarda('rejeite',     function(){ return rjsSalvarMedicao(med, file.name); });
     // o índice pedido → RC, item e oportunidade da tela de rejeitados
     await _guarda('rej_ped_ix',  function(){ return rjSalvarPedIx(med, file.name); });
+    // 19/12 — o tópico Medição: a planilha inteira dentro da janela, com
+    // o farol do PCP e a origem pela chave RC+item. Fica AQUI, junto das
+    // outras bases que a medição alimenta, e não lá embaixo: o arquivo
+    // tem 180 dias de pedido mesmo quando o DIA escolhido não tem linha
+    // nenhuma, e naquele caso a leitura para antes de chegar no fim.
+    await _guarda('medicao', async function(){
+      var _cls = await medClassificar(med.medItens || []);
+      var _g = await medGuardar(med.medItens || [], file.name, _cls.bases);
+      _med = { itens:med.medItens || [], arquivo:file.name,
+               desde:(med.medItens || []).length ? med.medDesde : '',
+               ate:cpHojeISO(), atualizadoEm:new Date().toISOString(),
+               atualizadoPor:cpQuem(), bases:_cls.bases, carregado:true };
+      return _g.ok;
+    });
     try { await rjlCarregar(); await rjlAplicarSupervisor(); } catch (e) {}
     try { await rjHistGravar(); } catch (e) {}
     try { if (document.getElementById('rj-supervisor')) rjDesenhar(); } catch (e) {}
@@ -15959,19 +16105,6 @@ async function cpHandleUpload(file){
     _cpDia.emitido     = tt.emitido;
     _cpDia.total       = tt.total;
     _cpDia.feitoDet    = await cpClassificarFeitos(med);
-    // 19/12 — e o tópico Medição: a planilha inteira, na janela, com o
-    // farol do PCP e a origem pela chave RC+item. É relida por completo
-    // a cada upload, como ele pediu.
-    try {
-      var _cls = await medClassificar(med.medItens || []);
-      var _g = await medGuardar(med.medItens || [], file.name, _cls.bases);
-      _med = { itens:med.medItens || [], arquivo:file.name,
-               desde:(med.medItens || []).length ? med.medDesde : '',
-               ate:cpHojeISO(), atualizadoEm:new Date().toISOString(),
-               atualizadoPor:cpQuem(), bases:_cls.bases, carregado:true };
-      if (!_g.ok && st) st.innerHTML += '<div style="color:var(--am);margin-top:4px">⚠ O '
-        + 'tópico Medição não foi atualizado na base: ' + cpEsc(_g.erro) + '</div>';
-    } catch (e8) { console.warn('medição/tópico:', e8); }
     // 18/12 — o selo de origem de cada comprador, pela mesma chave
     try {
       var _org = await cpOrigemDosFeitos(med, data);
