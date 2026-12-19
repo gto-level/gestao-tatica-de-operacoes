@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '19/12 16:20';
+var GTO_BUILD = '19/12 17:40';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -15534,10 +15534,26 @@ function medLinhas(comOrigem){
   return (_med.itens || []).filter(function(i){
     if (ini && i.d < ini) return false;
     if (fim && i.d > fim) return false;
+    // 19/12 — quem foi tirado da conta no Controle de Pedidos sai
+    // daqui também. É a MESMA lista (controle_pedidos_fora): tirar ou
+    // devolver em um lugar vale nos dois, senão os dois controles
+    // passam a contar coisas diferentes.
+    if (typeof cpEstaFora === 'function' && cpEstaFora(i.q)) return false;
     if (quem && cpNormNome(i.q) !== quem) return false;
     if (comOrigem && _medOrigem && i.o !== _medOrigem) return false;
     return true;
   });
+}
+// quantos pedidos ficaram de fora por causa dessa lista, no período
+function medFora(){
+  var ini = _medIni, fim = _medFim, por = {}, n = 0;
+  (_med.itens || []).forEach(function(i){
+    if (ini && i.d < ini) return;
+    if (fim && i.d > fim) return;
+    if (!(typeof cpEstaFora === 'function' && cpEstaFora(i.q))) return;
+    n++; por[i.q || '(sem comprador)'] = (por[i.q || '(sem comprador)'] || 0) + 1;
+  });
+  return { n:n, por:por };
 }
 function medConta(l){
   var o = { total:0, porOrigem:{}, porFarol:{}, porQuem:{} };
@@ -15565,6 +15581,8 @@ async function medAbrir(){
     box.innerHTML = '<div class="cd"><div style="font-size:12px;color:var(--tx2)">'
       + '⏳ buscando a medição guardada...</div></div>';
   await medCarregar();
+  try { if (typeof cpCarregarFora === 'function' && !(_cpFora || []).length)
+    await cpCarregarFora(); } catch (e) {}
   try { await medIxMapaCarregar(); } catch (e) {}
   var a = document.getElementById('med-ini'), b = document.getElementById('med-fim');
   if (a && !a.value) {
@@ -15592,8 +15610,12 @@ function medRender(){
   var l = medLinhas(), c = medConta(l);     // período + comprador: é o que os cards contam
   var lista = medLinhas(true);              // e a lista de baixo, também pela origem
   var quemTodos = {};
-  (_med.itens || []).forEach(function(i){ quemTodos[i.q || '(sem comprador)'] = 1; });
+  (_med.itens || []).forEach(function(i){
+    if (typeof cpEstaFora === 'function' && cpEstaFora(i.q)) return;
+    quemTodos[i.q || '(sem comprador)'] = 1;
+  });
   var nomes = Object.keys(quemTodos).sort();
+  var fora = medFora();
   var b = _med.bases || {};
   var ixN = (_medIxMapa && _medIxMapa._n) || 0;
   var h = '<div class="cd" style="border-top:3px solid var(--azm)">'
@@ -15696,6 +15718,21 @@ function medRender(){
           + '</div></div>';
       }).join('')
     + '</div>';
+
+  // quem está fora da conta — a mesma lista do Controle de Pedidos
+  if (fora.n || (_cpFora || []).length) {
+    h += '<div style="font-size:10.5px;color:var(--tx2);line-height:1.8;'
+      + 'margin-bottom:.8rem;border-left:3px solid var(--brd);padding-left:.6rem">'
+      + '🚫 <strong>Fora da conta</strong>: '
+      + cpEsc((_cpFora || []).join(' · ') || '—')
+      + (fora.n ? ' — ' + cpNum(fora.n) + ' pedido(s) do período não entram em nenhum '
+          + 'card nem na lista ('
+          + cpEsc(Object.keys(fora.por).map(function(k){
+              return k + ' ' + fora.por[k]; }).join(' · ')) + ')'
+        : ' — nenhum pedido deles no período')
+      + '. É a mesma lista do <strong>Controle de Pedidos</strong>: para devolver '
+      + 'alguém, use a tarja embaixo da Produção por comprador lá.</div>';
+  }
 
   // ── a prova de que nada é contado duas vezes (19/12) ────────
   // André: "preciso saber também se nenhum dado está se repetindo em
