@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '19/12 18:10';
+var GTO_BUILD = '19/12 19:30';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -15255,6 +15255,60 @@ var MED_ORIGENS = [
 ];
 var _med = { itens:[], arquivo:'', desde:'', ate:'', atualizadoEm:'', atualizadoPor:'',
              bases:null, carregado:false };
+// 19/12 — a projeção da medição: o total previsto e o % que ele quer
+// alcançar. Os dois ficam gravados, senão sumiriam no F5.
+var MED_PREV_DOC = 'medicao_previsao';
+var _medPrev = { total:0, pct:0, carregado:false, atualizadoEm:'', atualizadoPor:'' };
+
+async function medPrevCarregar(forcar){
+  if (_medPrev.carregado && !forcar) return _medPrev;
+  try {
+    var db = getDB(); if (!db) { _medPrev.carregado = true; return _medPrev; }
+    var d = await db.collection('config').doc(MED_PREV_DOC).get();
+    if (d && d.exists) {
+      var D = d.data() || {};
+      _medPrev = { total:+D.total || 0, pct:+D.pct || 0, carregado:true,
+                   atualizadoEm:D.atualizadoEm || '', atualizadoPor:D.atualizadoPor || '' };
+    } else { _medPrev.carregado = true; }
+  } catch (e) { console.warn('medPrevCarregar:', e); _medPrev.carregado = true; }
+  return _medPrev;
+}
+async function medPrevGravar(){
+  try {
+    var db = getDB(); if (!db) return false;
+    _medPrev.atualizadoEm = new Date().toISOString();
+    _medPrev.atualizadoPor = cpQuem();
+    await db.collection('config').doc(MED_PREV_DOC).set({
+      total:+_medPrev.total || 0, pct:+_medPrev.pct || 0,
+      atualizadoEm:_medPrev.atualizadoEm, atualizadoPor:_medPrev.atualizadoPor });
+    return true;
+  } catch (e) { console.warn('medPrevGravar:', e); return false; }
+}
+// o número que o campo aceita: 1.234 ou 1234, com vírgula ou ponto
+function medNum(v){
+  var t = String(v == null ? '' : v).trim().replace(/\./g, '').replace(',', '.');
+  var n = parseFloat(t.replace(/[^0-9.\-]/g, ''));
+  return isFinite(n) ? n : 0;
+}
+async function medPrevSet(campo, v){
+  if (campo === 'total') _medPrev.total = Math.max(0, Math.round(medNum(v)));
+  if (campo === 'pct')   _medPrev.pct   = Math.max(0, Math.min(100, medNum(v)));
+  medRender();
+  var ok = await medPrevGravar();
+  var el = document.getElementById('med-prev-st');
+  if (el) el.innerHTML = ok
+    ? '<span style="color:var(--vd)">✓ gravado</span>'
+    : '<span style="color:var(--vm)">✗ mudei na tela, mas não gravei</span>';
+}
+
+// O aproveitamento: dos pedidos do filtro, quantos foram LIBERADOS.
+// É a mesma pergunta do farol — liberado é o que de fato virou pedido
+// na mão da Petrobras; o resto está no caminho, memorizado ou caiu.
+function medAproveita(c){
+  var t = (c && c.total) || 0;
+  var lib = (c && c.porFarol && c.porFarol.lib) || 0;
+  return { total:t, lib:lib, pct: t ? (lib / t) : 0 };
+}
 var _medIni = '', _medFim = '', _medQuem = '', _medOrigem = '';
 
 function medFarolRot(k){
@@ -15584,6 +15638,7 @@ async function medAbrir(){
   try { if (typeof cpCarregarFora === 'function' && !(_cpFora || []).length)
     await cpCarregarFora(); } catch (e) {}
   try { await medIxMapaCarregar(); } catch (e) {}
+  try { await medPrevCarregar(); } catch (e) {}
   var a = document.getElementById('med-ini'), b = document.getElementById('med-fim');
   if (a && !a.value) {
     var d = new Date(cpHojeISO() + 'T12:00:00'); d.setDate(d.getDate() - 29);
@@ -15753,6 +15808,91 @@ function medRender(){
       + '. É a mesma lista do <strong>Controle de Pedidos</strong>: para devolver '
       + 'alguém, use a tarja embaixo da Produção por comprador lá.</div>';
   }
+
+  // ── APROVEITAMENTO E PROJEÇÃO DA MEDIÇÃO (19/12) ────────────
+  // André: "abaixo deste card vamos criar um card de aproveitamento...
+  // eu preciso saber qual é meu % de aproveitamento. Ao lado um campo
+  // editável para eu colocar o total previsto para medição. Deste card
+  // serão feitas duas análises: a real, que é com o valor automático
+  // do campo aproveitamento, e outra num campo editável de % onde eu
+  // vou colocar para ter um gap previsto. Ao informar o %, me traga o
+  // resultado em número tanto do real quanto do previsto."
+  //
+  // Aproveitamento = LIBERADOS ÷ TOTAL do filtro. Projeção = o total
+  // previsto multiplicado por cada um dos dois percentuais, e o gap
+  // entre eles em pedidos.
+  h += (function(){
+    var ap = medAproveita(c);
+    var P = +_medPrev.total || 0;
+    var pctPrev = (+_medPrev.pct || 0) / 100;
+    var nReal = Math.round(P * ap.pct);
+    var nPrev = Math.round(P * pctPrev);
+    var gap = nPrev - nReal;
+    var cxt = function(rot, val, sub, cor){
+      return '<div style="flex:1 1 190px;min-width:190px;border:1.5px solid var(--brd);'
+        + 'border-top:3px solid ' + cor + ';border-radius:10px;padding:.6rem .8rem;'
+        + 'background:#fff">'
+        + '<div style="font-size:10px;font-weight:700;color:var(--tx2);'
+        +   'text-transform:uppercase;letter-spacing:.3px">' + rot + '</div>'
+        + '<div style="font-size:23px;font-weight:800;line-height:1.15;color:' + cor + '">'
+        +   val + '</div>'
+        + '<div style="font-size:10.5px;color:var(--tx2);line-height:1.6">' + sub + '</div>'
+        + '</div>';
+    };
+    return '<div style="display:flex;gap:.75rem;flex-wrap:wrap;margin-bottom:.9rem;'
+      + 'align-items:stretch">'
+      // o aproveitamento, automático
+      + cxt('APROVEITAMENTO', cpPctTxt(ap.pct),
+          '<strong>' + cpNum(ap.lib) + '</strong> liberados de <strong>' + cpNum(ap.total)
+          + '</strong> no filtro', '#1F4E9C')
+      // os dois campos
+      + '<div style="flex:1 1 300px;min-width:300px;border:1.5px solid var(--brd);'
+      +   'border-top:3px solid var(--azm);border-radius:10px;padding:.6rem .8rem;'
+      +   'background:var(--bg2)">'
+      +   '<div style="font-size:10px;font-weight:700;color:var(--tx2);'
+      +     'text-transform:uppercase;letter-spacing:.3px;margin-bottom:5px">'
+      +     'Projeção da medição</div>'
+      +   '<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end">'
+      +     '<div><label style="display:block;font-size:10px;color:var(--tx2);'
+      +       'font-weight:600;margin-bottom:3px">TOTAL PREVISTO</label>'
+      +       '<input type="text" id="med-prev-total" value="'
+      +       (P ? cpNum(P) : '') + '" placeholder="ex.: 3.000" '
+      +       'onchange="medPrevSet(\'total\', this.value)" style="width:120px;'
+      +       'font-size:14px;font-weight:700;padding:5px 9px;border:1.5px solid var(--brd);'
+      +       'border-radius:7px"></div>'
+      +     '<div><label style="display:block;font-size:10px;color:var(--tx2);'
+      +       'font-weight:600;margin-bottom:3px">% PREVISTO</label>'
+      +       '<input type="text" id="med-prev-pct" value="'
+      +       (_medPrev.pct ? String(_medPrev.pct).replace('.', ',') : '') + '" '
+      +       'placeholder="ex.: 60" onchange="medPrevSet(\'pct\', this.value)" '
+      +       'style="width:90px;font-size:14px;font-weight:700;padding:5px 9px;'
+      +       'border:1.5px solid var(--brd);border-radius:7px"></div>'
+      +     '<div id="med-prev-st" style="font-size:10.5px;color:var(--tx2)"></div>'
+      +   '</div>'
+      +   '<div style="font-size:10px;color:var(--tx2);margin-top:6px;line-height:1.6">'
+      +     'O total que você espera medir e o aproveitamento que quer alcançar.'
+      +   '</div>'
+      + '</div>'
+      // as duas análises
+      + cxt('REAL · ' + cpPctTxt(ap.pct),
+          P ? cpNum(nReal) : '—',
+          P ? 'com o aproveitamento de hoje, de <strong>' + cpNum(P) + '</strong> previstos'
+            : 'informe o total previsto ao lado', '#1F4E9C')
+      + cxt('PREVISTO · ' + cpPctTxt(pctPrev),
+          (P && pctPrev) ? cpNum(nPrev) : '—',
+          (P && pctPrev) ? 'com o % que você quer, de <strong>' + cpNum(P)
+              + '</strong> previstos'
+            : 'informe o % previsto ao lado', 'var(--vd)')
+      + cxt('GAP PREVISTO',
+          (P && pctPrev) ? ((gap >= 0 ? '+' : '−') + cpNum(Math.abs(gap))) : '—',
+          (P && pctPrev)
+            ? (gap >= 0
+                ? 'pedidos a mais que o real — ' + cpPctTxt(pctPrev - ap.pct) + ' de ganho'
+                : 'pedidos a menos que o real — ' + cpPctTxt(ap.pct - pctPrev) + ' abaixo')
+            : 'preencha os dois campos',
+          (P && pctPrev) ? (gap >= 0 ? 'var(--vd)' : 'var(--vm)') : 'var(--tx2)')
+      + '</div>';
+  })();
 
   // ── a prova de que nada é contado duas vezes (19/12) ────────
   // André: "preciso saber também se nenhum dado está se repetindo em
