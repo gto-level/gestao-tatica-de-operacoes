@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '19/12 20:40';
+var GTO_BUILD = '19/12 21:30';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -15258,7 +15258,15 @@ var _med = { itens:[], arquivo:'', desde:'', ate:'', atualizadoEm:'', atualizado
 // 19/12 — a projeção da medição: o total previsto e o % que ele quer
 // alcançar. Os dois ficam gravados, senão sumiriam no F5.
 var MED_PREV_DOC = 'medicao_previsao';
-var _medPrev = { total:0, pct:0, carregado:false, atualizadoEm:'', atualizadoPor:'' };
+// 19/12 (tarde) — André: "como vou saber se o meu gap está correto sem
+// te falar qual é o meu período de medição? Meu período é variável, e
+// só trabalhamos de segunda a sexta — fim de semana e feriado não tem
+// expediente. Sempre que eu colocar o período DE-ATÉ precisa considerar
+// o período de medição."
+// Então o ciclo passou a ter campos próprios (de/ate), gravados junto
+// com o total previsto, e a meta do recorte sai por DIA ÚTIL.
+var _medPrev = { total:0, pct:0, de:'', ate:'',
+                 carregado:false, atualizadoEm:'', atualizadoPor:'' };
 
 async function medPrevCarregar(forcar){
   if (_medPrev.carregado && !forcar) return _medPrev;
@@ -15267,7 +15275,8 @@ async function medPrevCarregar(forcar){
     var d = await db.collection('config').doc(MED_PREV_DOC).get();
     if (d && d.exists) {
       var D = d.data() || {};
-      _medPrev = { total:+D.total || 0, pct:+D.pct || 0, carregado:true,
+      _medPrev = { total:+D.total || 0, pct:+D.pct || 0,
+                   de:D.de || '', ate:D.ate || '', carregado:true,
                    atualizadoEm:D.atualizadoEm || '', atualizadoPor:D.atualizadoPor || '' };
     } else { _medPrev.carregado = true; }
   } catch (e) { console.warn('medPrevCarregar:', e); _medPrev.carregado = true; }
@@ -15280,6 +15289,7 @@ async function medPrevGravar(){
     _medPrev.atualizadoPor = cpQuem();
     await db.collection('config').doc(MED_PREV_DOC).set({
       total:+_medPrev.total || 0, pct:+_medPrev.pct || 0,
+      de:_medPrev.de || '', ate:_medPrev.ate || '',
       atualizadoEm:_medPrev.atualizadoEm, atualizadoPor:_medPrev.atualizadoPor });
     return true;
   } catch (e) { console.warn('medPrevGravar:', e); return false; }
@@ -15293,12 +15303,60 @@ function medNum(v){
 async function medPrevSet(campo, v){
   if (campo === 'total') _medPrev.total = Math.max(0, Math.round(medNum(v)));
   if (campo === 'pct')   _medPrev.pct   = Math.max(0, Math.min(100, medNum(v)));
+  if (campo === 'de')    _medPrev.de    = String(v || '').slice(0, 10);
+  if (campo === 'ate')   _medPrev.ate   = String(v || '').slice(0, 10);
   medRender();
   var ok = await medPrevGravar();
   var el = document.getElementById('med-prev-st');
   if (el) el.innerHTML = ok
     ? '<span style="color:var(--vd)">✓ gravado</span>'
     : '<span style="color:var(--vm)">✗ mudei na tela, mas não gravei</span>';
+}
+
+// ══ DIAS ÚTEIS E O RECORTE DO CICLO (19/12) ══════════════════════
+// Só seg–sex, e sem os feriados da lista do ADM (GOV_FERIADOS) — é a
+// MESMA régua do farol, dos prazos e do eixo dos gráficos. O try/catch
+// é o cuidado de sempre: na falta da lista, pula só o fim de semana.
+function medEhDiaUtil(iso){
+  try {
+    var pt = String(iso).split('-');
+    var dow = new Date(+pt[0], (+pt[1]) - 1, +pt[2]).getDay();
+    if (dow === 0 || dow === 6) return false;
+    return (typeof GOV_FERIADOS === 'undefined') || GOV_FERIADOS.indexOf(iso) === -1;
+  } catch (e) { return false; }
+}
+function medDiasUteis(de, ate){
+  if (!de || !ate || de > ate) return 0;
+  var d = new Date(de + 'T12:00:00'), f = new Date(ate + 'T12:00:00'), n = 0, g = 0;
+  while (d <= f && g < 3000) {
+    var iso = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0')
+            + '-' + String(d.getDate()).padStart(2, '0');
+    if (medEhDiaUtil(iso)) n++;
+    d.setDate(d.getDate() + 1); g++;
+  }
+  return n;
+}
+// O ciclo informado nos campos, e quanto dele o filtro de cima pega.
+// Regra escolhida pelo André: a janela nunca passa de HOJE — o gap
+// responde "estou no ritmo?", e não acusa atraso por dia que nem chegou.
+function medCiclo(){
+  var hoje = (typeof cpHojeISO === 'function') ? cpHojeISO()
+           : new Date().toISOString().slice(0, 10);
+  var r = { ok:false, de:_medPrev.de || '', ate:_medPrev.ate || '', hoje:hoje,
+            duCiclo:0, duJan:0, fator:1, ini:'', fim:'',
+            cortouHoje:false, foraDoCiclo:false, filtroMaior:false };
+  if (!r.de || !r.ate || r.de > r.ate) return r;   // sem ciclo, sem proporção
+  r.ok = true;
+  r.duCiclo = medDiasUteis(r.de, r.ate);
+  var ini = (_medIni && _medIni > r.de) ? _medIni : r.de;
+  var fim = (_medFim && _medFim < r.ate) ? _medFim : r.ate;
+  r.filtroMaior = !!((_medIni && _medIni < r.de) || (_medFim && _medFim > r.ate));
+  if (fim > hoje) { fim = hoje; r.cortouHoje = true; }
+  if (ini > fim) { r.foraDoCiclo = true; r.fator = 0; return r; }
+  r.ini = ini; r.fim = fim;
+  r.duJan = medDiasUteis(ini, fim);
+  r.fator = r.duCiclo ? (r.duJan / r.duCiclo) : 0;
+  return r;
 }
 
 // O aproveitamento: dos pedidos do filtro, quantos foram LIBERADOS.
@@ -15822,14 +15880,30 @@ function medRender(){
   // previsto multiplicado por cada um dos dois percentuais, e o gap
   // entre eles em pedidos.
   h += (function(){
-    var ap = medAproveita(c);
+    var ap  = medAproveita(c);               // o aproveitamento do filtro inteiro
+    var cic = medCiclo();                    // o ciclo informado, e quanto o filtro pega
+    // O gap só olha o que caiu DENTRO do ciclo e até hoje — senão
+    // estaríamos comparando pedido de fora do período com a meta dele.
+    var apJ = ap;
+    if (cic.ok) {
+      var lj = medLinhas().filter(function(l){
+        return !cic.foraDoCiclo && l.d >= cic.ini && l.d <= cic.fim; });
+      apJ = medAproveita(medConta(lj));
+    }
     var P = +_medPrev.total || 0;
     var pctPrev = (+_medPrev.pct || 0) / 100;
-    var nReal = Math.round(P * ap.pct);     // a projeção com o % de hoje
-    var nPrev = Math.round(P * pctPrev);    // e com o % que ele quer
-    // o que foi feito é o que JÁ FOI LIBERADO no filtro
-    var gReal = ap.lib - nReal;
-    var gPrev = ap.lib - nPrev;
+    var porDia = (cic.ok && cic.duCiclo) ? (P / cic.duCiclo) : 0;
+    // o previsto do RECORTE: o total do ciclo rateado por dia útil
+    var Pjan  = cic.ok ? Math.round(P * cic.fator) : P;
+    var nReal = Math.round(Pjan * apJ.pct);  // a projeção com o % de hoje
+    var nPrev = Math.round(Pjan * pctPrev);  // e com o % que ele quer
+    // o que foi feito é o que JÁ FOI LIBERADO na janela
+    var gReal = apJ.lib - nReal;
+    var gPrev = apJ.lib - nPrev;
+    var dia = function(iso){ return iso ? iso.slice(8,10)+'/'+iso.slice(5,7) : '—'; };
+    var baseTxt = cic.ok
+      ? cpNum(Pjan) + ' previstos no recorte'
+      : cpNum(P) + ' previstos';
     var cxt = function(rot, val, sub, cor){
       return '<div style="flex:1 1 190px;min-width:190px;border:1.5px solid var(--brd);'
         + 'border-top:3px solid ' + cor + ';border-radius:10px;padding:.6rem .8rem;'
@@ -15841,14 +15915,38 @@ function medRender(){
         + '<div style="font-size:10.5px;color:var(--tx2);line-height:1.6">' + sub + '</div>'
         + '</div>';
     };
+    // a linha que explica o rateio, logo abaixo dos campos
+    var expl;
+    if (!cic.ok) {
+      expl = 'Informe o <strong>período de medição</strong> acima: é ele que '
+           + 'divide o total previsto por dia útil (seg–sex, sem feriado) e deixa '
+           + 'o gap proporcional ao que o filtro pega.';
+    } else if (cic.foraDoCiclo) {
+      expl = '<span style="color:var(--vm)">O filtro de cima não encosta no ciclo '
+           + dia(cic.de) + ' a ' + dia(cic.ate) + ' — não há o que comparar.</span>';
+    } else {
+      expl = 'Ciclo <strong>' + dia(cic.de) + ' a ' + dia(cic.ate) + '</strong>: '
+           + '<strong>' + cpNum(cic.duCiclo) + '</strong> dias úteis'
+           + (P ? ' · <strong>' + cpNum(Math.round(porDia)) + '</strong> por dia útil' : '')
+           + '. O filtro pega <strong>' + cpNum(cic.duJan) + '</strong> ('
+           + dia(cic.ini) + ' a ' + dia(cic.fim)
+           + (cic.cortouHoje ? ', parado em hoje' : '') + ')'
+           + (P ? ' → meta de <strong>' + cpNum(Pjan) + '</strong> dos ' + cpNum(P) : '')
+           + '.'
+           + (cic.filtroMaior
+               ? '<br><span style="color:var(--lj)">O filtro pega dias fora do ciclo; '
+                 + 'o gap só conta o que está dentro ('
+                 + cpNum(apJ.total) + ' de ' + cpNum(ap.total) + ' pedidos).</span>'
+               : '');
+    }
     return '<div style="display:flex;gap:.75rem;flex-wrap:wrap;margin-bottom:.9rem;'
       + 'align-items:stretch">'
       // o aproveitamento, automático
       + cxt('APROVEITAMENTO', cpPctTxt(ap.pct),
           '<strong>' + cpNum(ap.lib) + '</strong> liberados de <strong>' + cpNum(ap.total)
           + '</strong> no filtro', '#1F4E9C')
-      // os dois campos
-      + '<div style="flex:1 1 300px;min-width:300px;border:1.5px solid var(--brd);'
+      // os campos: período de medição, total previsto e % previsto
+      + '<div style="flex:1 1 380px;min-width:380px;border:1.5px solid var(--brd);'
       +   'border-top:3px solid var(--azm);border-radius:10px;padding:.6rem .8rem;'
       +   'background:var(--bg2)">'
       +   '<div style="font-size:10px;font-weight:700;color:var(--tx2);'
@@ -15856,10 +15954,22 @@ function medRender(){
       +     'Projeção da medição</div>'
       +   '<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end">'
       +     '<div><label style="display:block;font-size:10px;color:var(--tx2);'
+      +       'font-weight:600;margin-bottom:3px">MEDIÇÃO DE</label>'
+      +       '<input type="date" id="med-prev-de" value="' + (_medPrev.de || '') + '" '
+      +       'onchange="medPrevSet(\'de\', this.value)" style="font-size:12px;'
+      +       'font-weight:600;padding:5px 7px;border:1.5px solid var(--brd);'
+      +       'border-radius:7px"></div>'
+      +     '<div><label style="display:block;font-size:10px;color:var(--tx2);'
+      +       'font-weight:600;margin-bottom:3px">ATÉ</label>'
+      +       '<input type="date" id="med-prev-ate" value="' + (_medPrev.ate || '') + '" '
+      +       'onchange="medPrevSet(\'ate\', this.value)" style="font-size:12px;'
+      +       'font-weight:600;padding:5px 7px;border:1.5px solid var(--brd);'
+      +       'border-radius:7px"></div>'
+      +     '<div><label style="display:block;font-size:10px;color:var(--tx2);'
       +       'font-weight:600;margin-bottom:3px">TOTAL PREVISTO</label>'
       +       '<input type="text" id="med-prev-total" value="'
       +       (P ? cpNum(P) : '') + '" placeholder="ex.: 3.000" '
-      +       'onchange="medPrevSet(\'total\', this.value)" style="width:120px;'
+      +       'onchange="medPrevSet(\'total\', this.value)" style="width:110px;'
       +       'font-size:14px;font-weight:700;padding:5px 9px;border:1.5px solid var(--brd);'
       +       'border-radius:7px"></div>'
       +     '<div><label style="display:block;font-size:10px;color:var(--tx2);'
@@ -15867,37 +15977,36 @@ function medRender(){
       +       '<input type="text" id="med-prev-pct" value="'
       +       (_medPrev.pct ? String(_medPrev.pct).replace('.', ',') : '') + '" '
       +       'placeholder="ex.: 60" onchange="medPrevSet(\'pct\', this.value)" '
-      +       'style="width:90px;font-size:14px;font-weight:700;padding:5px 9px;'
+      +       'style="width:80px;font-size:14px;font-weight:700;padding:5px 9px;'
       +       'border:1.5px solid var(--brd);border-radius:7px"></div>'
       +     '<div id="med-prev-st" style="font-size:10.5px;color:var(--tx2)"></div>'
       +   '</div>'
-      +   '<div style="font-size:10px;color:var(--tx2);margin-top:6px;line-height:1.6">'
-      +     'O total que você espera medir e o aproveitamento que quer alcançar.'
-      +     (P ? '<br>Projeção: <strong>' + cpNum(nReal) + '</strong> liberados no '
-            + 'aproveitamento de hoje (' + cpPctTxt(ap.pct) + ')'
+      +   '<div id="med-prev-expl" style="font-size:10px;color:var(--tx2);margin-top:6px;'
+      +     'line-height:1.6">' + expl + '</div>'
+      +   (P ? '<div style="font-size:10px;color:var(--tx2);line-height:1.6">'
+            + 'Projeção: <strong>' + cpNum(nReal) + '</strong> liberados no '
+            + 'aproveitamento de hoje (' + cpPctTxt(apJ.pct) + ')'
             + (pctPrev ? ' · <strong>' + cpNum(nPrev) + '</strong> no '
-                + cpPctTxt(pctPrev) + ' previsto' : '') + '.' : '')
-      +   '</div>'
+                + cpPctTxt(pctPrev) + ' previsto' : '') + '.</div>' : '')
       + '</div>'
       // ── OS DOIS GAPS (19/12) ──────────────────────────────────
-      // André: "a conta do gap: 2700 menos o que foi feito. Se o que
-      // for feito estiver acima da projeção o valor fica positivo (em
-      // verde); se estiver abaixo da projeção, negativo."
-      // Então cada card compara o que JÁ FOI LIBERADO com a projeção
-      // dele: GAP = liberados − (total previsto × %). Acima da
-      // projeção, verde e com sinal de mais; abaixo, vermelho.
-      + cxt('GAP REAL · ' + cpPctTxt(ap.pct),
+      // André: "a conta do gap: o previsto menos o que foi feito. Se o
+      // que for feito estiver acima da projeção o valor fica positivo
+      // (em verde); se estiver abaixo da projeção, negativo." E, na
+      // mesma tarde: "sempre que eu colocar o período DE-ATÉ precisa
+      // considerar o período de medição" — daí o rateio por dia útil.
+      + cxt('GAP REAL · ' + cpPctTxt(apJ.pct),
           P ? ((gReal >= 0 ? '+' : '−') + cpNum(Math.abs(gReal))) : '—',
-          P ? '<strong>' + cpNum(ap.lib) + '</strong> liberados contra a projeção de '
-              + '<strong>' + cpNum(nReal) + '</strong> (' + cpNum(P) + ' × '
-              + cpPctTxt(ap.pct) + ')'
+          P ? '<strong>' + cpNum(apJ.lib) + '</strong> liberados contra a projeção de '
+              + '<strong>' + cpNum(nReal) + '</strong> (' + baseTxt + ' × '
+              + cpPctTxt(apJ.pct) + ')'
             : 'informe o total previsto ao lado',
           P ? (gReal >= 0 ? 'var(--vd)' : 'var(--vm)') : 'var(--tx2)')
       + cxt('GAP PREVISTO · ' + cpPctTxt(pctPrev),
           (P && pctPrev) ? ((gPrev >= 0 ? '+' : '−') + cpNum(Math.abs(gPrev))) : '—',
           (P && pctPrev)
-            ? '<strong>' + cpNum(ap.lib) + '</strong> liberados contra a projeção de '
-              + '<strong>' + cpNum(nPrev) + '</strong> (' + cpNum(P) + ' × '
+            ? '<strong>' + cpNum(apJ.lib) + '</strong> liberados contra a projeção de '
+              + '<strong>' + cpNum(nPrev) + '</strong> (' + baseTxt + ' × '
               + cpPctTxt(pctPrev) + ')'
             : 'informe o % previsto ao lado',
           (P && pctPrev) ? (gPrev >= 0 ? 'var(--vd)' : 'var(--vm)') : 'var(--tx2)')
