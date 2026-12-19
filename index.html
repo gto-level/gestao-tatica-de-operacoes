@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '19/12 17:40';
+var GTO_BUILD = '19/12 18:10';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -15700,6 +15700,26 @@ function medRender(){
   // ── os cards por origem, com a quebra do farol ───────────────
   h += '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));'
     + 'gap:.75rem;margin-bottom:.9rem">'
+    // 19/12 — o TOTAL na frente dos cinco. Clicar nele limpa o filtro
+    // de origem; é a soma dos outros cinco, sempre.
+    + (function(){
+        var t = { n:c.total, lib:c.porFarol.lib, aguard:c.porFarol.aguard,
+                  mem:c.porFarol.mem, rej:c.porFarol.rej };
+        var on = !_medOrigem;
+        return '<div onclick="medOrigemFiltrar(\'\')" title="todos os pedidos do filtro"'
+          + ' class="kc" style="cursor:pointer;border-top-color:#1A2D4F;'
+          + 'background:' + (on ? 'var(--azc)' : '#fff') + ';'
+          + (on ? 'outline:2px solid #1A2D4F;outline-offset:2px' : '') + '">'
+          + '<div class="kc-l">TOTAL</div>'
+          + '<div class="kc-v" style="color:#1A2D4F">' + cpNum(t.n) + '</div>'
+          + '<div class="kc-s">'
+          +   '<span style="color:#1F4E9C">' + cpNum(t.lib) + ' liberado</span>'
+          +   ' · <span style="color:#E8A33D">' + cpNum(t.aguard) + ' em liberação</span>'
+          +   '<div style="margin-top:2px"><span style="color:#9AA3AE">' + cpNum(t.mem)
+          +   ' memorizado</span> · <span style="color:#D93025">' + cpNum(t.rej)
+          +   ' rejeitado</span></div>'
+          + '</div></div>';
+      })()
     + MED_ORIGENS.map(function(x){
         var o = c.porOrigem[x.k] || { n:0, lib:0, aguard:0, mem:0, rej:0 };
         var sel = (_medOrigem === x.k);
