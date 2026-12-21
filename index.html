@@ -8,7 +8,7 @@
 // Carimbo da versão: aparece embaixo do login e no console. Serve para
 // saber, sem adivinhar, qual arquivo está realmente no ar — o navegador
 // guarda o index antigo em cache e isso confunde o diagnóstico.
-var GTO_BUILD = '19/12 21:30';
+var GTO_BUILD = '21/12 13:20';
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -25771,11 +25771,39 @@ var GP_DONO_MAX = 8000;
 var GP_DONO_DIAS = 120;
 var _gpDono = { itens:{}, atualizadoEm:'' };
 
+// 21/12 — a chave do dono é a RC+item como o MAPA escreveu naquele
+// dia. Se a extração vier um dia com zero à esquerda (0036941097/00010)
+// e no outro sem (36941097/10), o item perderia o dono em silêncio e
+// cairia no rateio — exatamente o que o André mandou não acontecer.
+// Então, além da chave exata, há um índice com a chave normalizada
+// (a mesma régua do _rjsN), que também cobre o que já está gravado.
+var _gpDonoIxN = null;
+function gpDonoIxN(){
+  if (_gpDonoIxN) return _gpDonoIxN;
+  var ix = {};
+  Object.keys((_gpDono && _gpDono.itens) || {}).forEach(function(k){
+    var p = String(k).split('|');
+    var kn = _rjsN(p[0]) + '|' + _rjsN(p[1] == null ? '' : p[1]);
+    if (kn === '|') return;
+    var o = _gpDono.itens[k], velho = ix[kn];
+    // dois jeitos de escrever a mesma RC: fica o mais recente
+    if (!velho || String(o.d || '') >= String(velho.d || '')) ix[kn] = o;
+  });
+  _gpDonoIxN = ix;
+  return ix;
+}
+function gpDonoLimpar(){ _gpDonoIxN = null; }
 function gpDonoDe(chave){
-  var o = _gpDono.itens[chave];
+  var o = gpDonoInfo(chave);
   return o ? (o.n || '') : '';
 }
-function gpDonoInfo(chave){ return _gpDono.itens[chave] || null; }
+function gpDonoInfo(chave){
+  var o = _gpDono.itens[chave];
+  if (o) return o;
+  var p = String(chave == null ? '' : chave).split('|');
+  var kn = _rjsN(p[0]) + '|' + _rjsN(p[1] == null ? '' : p[1]);
+  return (kn === '|') ? null : (gpDonoIxN()[kn] || null);
+}
 
 async function gpCarregarDono(){
   try {
@@ -25784,6 +25812,7 @@ async function gpCarregarDono(){
     if (d && d.exists) {
       var D = d.data() || {};
       _gpDono = { itens:D.itens || {}, atualizadoEm:D.atualizadoEm || '' };
+      gpDonoLimpar();
     }
   } catch (e) { console.warn('gpCarregarDono:', e); }
 }
@@ -25816,6 +25845,7 @@ async function gpGravarDono(lista, data){
       ks.slice(0, ks.length - GP_DONO_MAX).forEach(function(k){ delete _gpDono.itens[k]; });
     }
     _gpDono.atualizadoEm = new Date().toISOString();
+    gpDonoLimpar();
     await db.collection('config').doc(GP_DONO_DOC).set(_gpDono);
     return true;
   } catch (e) { console.warn('gpGravarDono:', e); return false; }
@@ -39490,6 +39520,9 @@ var MD_PRECISA_APTO = ['patec', 'patecman'];
 // Rejeitado) seguem como estavam: têm a cota da linha delas e não
 // entram nesta conta.
 var MD_EMISSAO = ['patec', 'patecman', 'emitir', 'reap'];
+// As filas de emissão que ficam TRAVADAS com o dono (21/12). O reap
+// fica de fora: ele tem dono próprio, pelo fornecedor do lote.
+var MD_EMISSAO_TRAVA = ['patec', 'patecman', 'emitir'];
 var MD_ETAPA_1 = ['patec', 'patecman'];   // juntas, alternando
 var MD_ETAPA_2 = ['emitir'];
 // 0 = não é emissão (vai primeiro, como antes); 1 e 2 = a ordem nova.
@@ -40224,10 +40257,25 @@ function mdCalcular(itens, pessoas, atividades, cotaDia, cotaSemana, dias, itens
   //
   // A única exceção é o comprador que saiu da equipe — aí o item muda
   // de mão e a tela diz de quem era.
-  var MD_TRAVA_FILAS = CTRL_PATEC.concat(CTRL_NEG);
+  //
+  // 21/12 — a EMISSÃO entrou na mesma trava. André: "os itens que eu
+  // distribuir para emissão de pedidos e não foi criado devem
+  // permanecer com o comprador; um item que já foi distribuído não
+  // pode mudar o comprador."
+  //
+  // Até aqui a emissão só tinha a regra branda (gpDonoDe), que exigia
+  // a pessoa marcada na linha NAQUELE dia — bastava não remarcar a
+  // linha para o item trocar de mão. Agora é a trava dura: vai para o
+  // dono sem passar pelo rateio, pela cota nem pela marcação do dia.
+  //
+  // O item que JÁ VIROU PEDIDO não chega até aqui: ele é tirado antes,
+  // na mdPrepararItens, pelo índice de pedidos da medição. Então a
+  // trava pega exatamente o caso dele — distribuído e não criado.
+  var MD_TRAVA_FILAS = CTRL_PATEC.concat(CTRL_NEG).concat(MD_EMISSAO_TRAVA);
   res.travados = 0;
   res.travadosFora = [];     // dono saiu da equipe: o item mudou de mão
   res.travadosPor = {};      // quantos por comprador, para a tela
+  res.travadosFila = { emi:0, outras:0 };   // emissão × Abrir PATEC/Negociação
   function mdDonoTravado(b){
     var cont = {}, melhor = '', q = 0;
     (b.itens || []).forEach(function(it){
@@ -40254,6 +40302,10 @@ function mdCalcular(itens, pessoas, atividades, cotaDia, cotaSemana, dias, itens
         res.mantidos += b.n;
         res.travados += b.n;
         res.travadosPor[travado] = (res.travadosPor[travado] || 0) + b.n;
+        (b.itens || []).forEach(function(it){
+          if (MD_EMISSAO_TRAVA.indexOf(it.statusChave) !== -1) res.travadosFila.emi++;
+          else res.travadosFila.outras++;
+        });
         entregarBloco(b, travado);
         return;
       }
@@ -41339,10 +41391,16 @@ function mdAvisoMantidos(res){
   if (trav) {
     var por = res.travadosPor || {};
     var quem = Object.keys(por).sort(function(a, b){ return por[b] - por[a]; });
+    var fl = res.travadosFila || { emi:0, outras:0 };
+    var quebra = [];
+    if (fl.emi) quebra.push('<strong>' + cpNum(fl.emi) + '</strong> de emissão');
+    if (fl.outras) quebra.push('<strong>' + cpNum(fl.outras) + '</strong> de Abrir PATEC / '
+      + 'Negociação');
     h += '<div style="font-size:11px;color:var(--azm);margin-top:4px">🔐 <strong>'
-      + cpNum(trav) + '</strong> item(ns) de <strong>Abrir PATEC</strong> e '
-      + '<strong>Negociação</strong> continuaram com quem já os tinha — não foram '
-      + 'redistribuídos nem dependem da marcação de hoje: '
+      + cpNum(trav) + '</strong> item(ns) continuaram com quem já os tinha'
+      + (quebra.length ? ' (' + quebra.join(' · ') + ')' : '')
+      + ' — não foram redistribuídos, não passaram pela cota e não dependem da marcação '
+      + 'de hoje: '
       + cpEsc(quem.map(function(k){ return k + ' (' + por[k] + ')'; }).join(' · '))
       + '.</div>';
   }
@@ -41353,7 +41411,7 @@ function mdAvisoMantidos(res){
       var k = p.nome + (p.saiu ? ' (fora da equipe)' : ' (não está na lista de hoje)');
       nf[k] = (nf[k] || 0) + p.n; });
     h += '<div style="font-size:11px;color:var(--am);margin-top:4px">⚠ <strong>'
-      + cpNum(somaF) + '</strong> item(ns) de Abrir PATEC / Negociação <strong>mudaram de '
+      + cpNum(somaF) + '</strong> item(ns) já distribuídos <strong>mudaram de '
       + 'mão</strong>: o comprador que os tinha não está disponível — '
       + cpEsc(Object.keys(nf).map(function(k){ return k + ': ' + nf[k]; }).join(' · '))
       + '. Para mantê-los, ponha o nome dele na lista de compradores e distribua de novo.</div>';
@@ -42647,7 +42705,8 @@ async function mdSimular(){
   if (st) st.innerHTML = '<span style="color:var(--az)">🔍 Simulação: '
     + cpNum(res.distribuidos) + ' itens entre '
     + res.lista.filter(function(p){ return p.n; }).length + ' comprador(es) · '
-    + cpNum(res.fila.length) + ' ficariam na fila. Nada foi gravado.</span>';
+    + cpNum(res.fila.length) + ' ficariam na fila. Nada foi gravado.</span>'
+    + mdAvisoComPedido(prep);
   mdSimRender();
   return res;
 }
@@ -42949,10 +43008,77 @@ async function mdPrepararItens(st){
   itensMapa = mdPromoverNegociados(itensMapa, diaDist);
   // e a conclusão do card Emitir pedido muda o item de fila
   itensMapa = mdMoverPorConclusao(itensMapa);
+  // ══ ITEM QUE JÁ TEM PEDIDO NÃO É REPARTIDO (21/12) ═══════════════
+  // André: "hoje na distribuição a RC 36941097 entrou indevidamente
+  // para o pessoal emitir; o item já tinha pedido gerado em 15/12."
+  //
+  // Era verdade, e não por acaso: a distribuição decidia SÓ pelo status
+  // do arquivo do MAPA, e o MAPA da Petrobras continua trazendo o item
+  // como Emitir Pedido até o processo andar lá na ponta. O REAP
+  // (l.pedido) e o Procureon (prcDesfecho) já barravam item com pedido
+  // pelo índice da medição; aqui ninguém olhava esse índice.
+  //
+  // A trava vale só para os status de EMISSÃO: num item de Abrir PATEC
+  // ou de negociação, um pedido velho e rejeitado não significa que o
+  // trabalho está feito. Memorizado continua indo para quem memorizou
+  // (regra do mdAvisoMemorizado), e eliminado continua entrando — esse
+  // item ainda precisa de pedido.
+  var _comPed = [], _temPedIx = false;
+  try {
+    if (typeof rjCarregarPedIx === 'function'
+        && !(typeof _rjPedIx !== 'undefined' && _rjPedIx && _rjPedIx.itens)) {
+      if (st) st.innerHTML = '⏳ Conferindo quais itens já têm pedido na medição...';
+      await rjCarregarPedIx();
+      if (typeof gpPedidoIxLimpar === 'function') gpPedidoIxLimpar();
+    }
+    _temPedIx = !!(typeof _rjPedIx !== 'undefined' && _rjPedIx && _rjPedIx.itens
+                   && Object.keys(_rjPedIx.itens).length);
+  } catch (e) { _temPedIx = false; }
+  if (_temPedIx && typeof gpPedidoStatusDe === 'function') {
+    itensMapa = itensMapa.filter(function(it){
+      if (MD_EMISSAO.indexOf(it.statusChave) === -1) return true;
+      var stP = '';
+      try { stP = gpPedidoStatusDe(it.rc, it.seq) || ''; } catch (e2) { return true; }
+      if (stP !== 'emitido') return true;
+      var ped = '';
+      try { ped = gpPedidoDe(it.rc, it.seq) || ''; } catch (e3) {}
+      _comPed.push({ rc:it.rc, seq:it.seq, pedido:ped, statusChave:it.statusChave,
+                     dono:it.dono || '' });
+      return false;
+    });
+  }
   var itensReap = temReap ? _mdrBase.itens : [];
   itensMapa.forEach(function(it){ if (!it.origem) it.origem = 'mapa'; });
   return { ok:true, temMapa:temMapa, temReap:temReap, diaDist:diaDist,
-           itensMapa:itensMapa, itensReap:itensReap };
+           itensMapa:itensMapa, itensReap:itensReap,
+           comPedido:_comPed, temPedIx:_temPedIx };
+}
+
+// O aviso dos que ficaram de fora por já terem pedido. Nada some
+// calado: o número, o pedido de cada um e de quando é a medição.
+function mdAvisoComPedido(prep){
+  if (!prep) return '';
+  if (!prep.temPedIx) {
+    return '<div style="font-size:11px;color:var(--am);margin-top:4px">🧾 Não tenho o '
+      + '<strong>índice de pedidos da medição</strong> nesta sessão — sem ele, item que '
+      + 'já teve pedido emitido pode ser repartido de novo. Suba a '
+      + '<strong>Medição do dia</strong> em Montar base.</div>';
+  }
+  var l = prep.comPedido || [];
+  if (!l.length) return '';
+  var de = '';
+  try { de = (_rjPedIx && _rjPedIx.atualizadoEm)
+    ? (' · medição de ' + cpDataBR(String(_rjPedIx.atualizadoEm).slice(0, 10))) : ''; }
+  catch (e) {}
+  var amostra = l.slice(0, 8).map(function(x){
+    return 'RC ' + cpEsc(x.rc) + '/' + cpEsc(x.seq)
+      + (x.pedido ? ' → pedido ' + cpEsc(x.pedido) : '');
+  }).join(' · ');
+  return '<div style="font-size:11px;color:var(--azm);margin-top:4px">🧾 <strong>'
+    + cpNum(l.length) + '</strong> item(ns) de emissão <strong>não foram repartidos '
+    + 'porque já têm pedido emitido</strong> na última medição' + de + ': '
+    + amostra + (l.length > 8 ? ' · e mais ' + cpNum(l.length - 8) : '')
+    + '. Memorizado e eliminado continuam entrando.</div>';
 }
 
 async function mdDistribuir(){
@@ -43000,6 +43126,7 @@ async function mdDistribuir(){
     + (res.semAtividade.length ? ' · ' + cpNum(res.semAtividade.length) + ' sem ninguém na atividade' : '')
     + '.</span>'
     + mdPainelBaixo(res)
+    + mdAvisoComPedido(prep)
     + mdAvisoPossib(_poss)
     + mdAvisoSemAtividade(res)
     + mdAvisoDiasCurtos(res)
